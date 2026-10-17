@@ -97,6 +97,10 @@ func applyLatestUpdates(ctx context.Context, candidates []UpdateCandidate, choic
 		}
 		requests = append(requests, updateRequest{Candidate: candidate, Version: choice.LatestStable})
 	}
+	requests, failed := raiseGoLatestToRequirements(ctx, requests, opts)
+	for key, plan := range failed {
+		plansByKey[key] = plan
+	}
 	for key, plan := range applyUpdateRequests(ctx, requests, opts) {
 		plansByKey[key] = plan
 	}
