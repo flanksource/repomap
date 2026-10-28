@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/flanksource/clicky"
 	"github.com/flanksource/clicky/api"
 )
 
@@ -19,18 +20,33 @@ func (e *UpdateError) Unwrap() error { return e.cause }
 
 func finishUpdate(plans []UpdatePlan) ([]UpdatePlan, error) {
 	var failures []error
-	for _, plan := range plans {
-		if plan.Error != "" {
-			failures = append(failures, fmt.Errorf("%s (%s): %s", plan.Name, plan.File, plan.Error))
+	ids := map[string]int{}
+	table := api.NewTableFrom(plans)
+	for i, plan := range plans {
+		var status []string
+		for _, failure := range []struct{ label, reason string }{
+			{"failed", plan.Error}, {"stage failed", plan.StageError},
+		} {
+			if failure.reason == "" {
+				continue
+			}
+			key := failure.label + ": " + failure.reason
+			id, found := ids[key]
+			if !found {
+				id = len(failures) + 1
+				ids[key] = id
+				failures = append(failures, fmt.Errorf("[%d] %s (%s): %s", id, plan.Name, plan.File, key))
+			}
+			status = append(status, fmt.Sprintf("%s [%d]", failure.label, id))
 		}
-		if plan.StageError != "" {
-			failures = append(failures, fmt.Errorf("%s (%s): staging: %s", plan.Name, plan.File, plan.StageError))
+		if len(status) > 0 {
+			table.Rows[i]["status"] = api.NewTypedValue(clicky.Text(strings.Join(status, "; "), "text-red-600"))
 		}
 	}
 	if len(failures) == 0 {
 		return plans, nil
 	}
-	return plans, &UpdateError{TextTable: api.NewTableFrom(plans), Plans: plans, cause: errors.Join(failures...)}
+	return plans, &UpdateError{TextTable: table, Plans: plans, cause: errors.Join(failures...)}
 }
 
 func commandFailure(cmd Command, result CommandResult, err error) string {
