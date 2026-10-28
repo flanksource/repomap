@@ -75,7 +75,7 @@ func (s *Session) snapshot(ctx context.Context, dir string, paths []string) erro
 			parts := strings.SplitN(string(entry), "\t", 2)
 			fields := strings.Fields(parts[0])
 			if len(fields) != 3 || fields[2] != "0" {
-				return fmt.Errorf("target %s is unmerged", rel)
+				return fmt.Errorf("target %s is unmerged in %s; no dependency updates were applied. Git still records an unresolved conflict even if conflict markers have been removed. From this repository, review the resolution, then mark it resolved with:\n  git add -- %s\nCheck for remaining unmerged files:\n  git diff --name-only --diff-filter=U\nWhen that command prints no paths, rerun the same repomap deps update command", rel, s.Root, quotePath(rel))
 			}
 		}
 		if state.exists && len(entries) == 0 {
@@ -128,10 +128,10 @@ func (s *Session) Stage(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	if _, err = runGit(ctx, s.Root, candidate, patch, "apply", "--cached", "--3way", "--whitespace=nowarn", "-"); err != nil {
-		return nil, fmt.Errorf("cannot stage updater changes; original index preserved: %w", err)
+		return nil, fmt.Errorf("cannot stage updater changes; original index preserved: %w\n%s", err, s.stagingNextSteps(changed))
 	}
 	if err = s.publish(candidate); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w\n%s", err, s.stagingNextSteps(changed))
 	}
 	return changed, nil
 }
