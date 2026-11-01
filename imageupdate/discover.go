@@ -25,6 +25,7 @@ type TargetWarning struct {
 // scanned file that is a YAML manifest but is not git-tracked (so discovery could
 // not see it); it is empty when the scan target is a directory or a tracked file.
 type DiscoverResult struct {
+	Failures        []TargetWarning
 	Targets         []UpdateTarget
 	Index           *SourceIndex
 	Warnings        []TargetWarning
@@ -56,12 +57,14 @@ func DiscoverTargets(contents map[string]string, scope string) DiscoverResult {
 
 	var targets []UpdateTarget
 	var warnings []TargetWarning
+	var failures []TargetWarning
 	for _, f := range files {
 		if !inScanScope(f, scope) {
 			continue
 		}
 		fileTargets, err := ExtractTargets(f, contents[f])
 		if err != nil {
+			failures = append(failures, TargetWarning{File: f, Message: err.Error()})
 			continue
 		}
 		for i := range fileTargets {
@@ -79,7 +82,7 @@ func DiscoverTargets(contents map[string]string, scope string) DiscoverResult {
 		}
 	}
 	sortTargets(targets)
-	return DiscoverResult{Targets: targets, Index: idx, Warnings: warnings}
+	return DiscoverResult{Targets: targets, Index: idx, Warnings: warnings, Failures: failures}
 }
 
 // DiscoverRepoTargets is the convenience entry point used by the CLI: it reads

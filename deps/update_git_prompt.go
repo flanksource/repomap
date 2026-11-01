@@ -13,7 +13,7 @@ import (
 const gitCommitPickerOption = "Git commit (SHA)"
 
 func promptUpdateVersionWithGit(ctx context.Context, runner CommandRunner, prompt UpdateVersionPrompt) (string, bool, error) {
-	if prompt.Candidate.Manager != ManagerGo && prompt.Candidate.git == nil {
+	if len(prompt.Candidate.Security) > 0 || prompt.Candidate.Manager != ManagerGo && prompt.Candidate.git == nil {
 		version, ok := promptUpdateVersion(prompt)
 		return version, ok, nil
 	}

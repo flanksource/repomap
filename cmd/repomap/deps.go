@@ -12,6 +12,7 @@ import (
 )
 
 type DepsOptions struct {
+	Recursive       bool     `json:"recursive,omitempty" flag:"recursive" help:"Follow go.work use entries, including modules outside the scan directory"`
 	Path            string   `json:"path" args:"true" help:"Path to scan (defaults to current directory)"`
 	Manager         []string `json:"manager,omitempty" flag:"manager" help:"Dependency manager to include: go, maven, gradle, npm, pnpm, actions, image/docker, helm (repeatable or comma-separated)"`
 	Depth           int      `json:"depth,omitempty" flag:"depth" default:"1" help:"Maximum dependency depth (1 = direct only, 0 = unlimited)"`
@@ -26,6 +27,10 @@ type DepsOptions struct {
 }
 
 type DepsUpdateOptions struct {
+	Recursive   bool     `json:"recursive,omitempty" flag:"recursive" help:"Follow go.work use entries, including modules in sibling repositories"`
+	Update      bool     `json:"update,omitempty" flag:"update" help:"Apply the latest selected updates without prompting (alias for -y)"`
+	Security    bool     `json:"security,omitempty" flag:"security" help:"Update dependencies affected by open GitHub Dependabot alerts"`
+	Repository  string   `json:"repo,omitempty" flag:"repo" help:"GitHub owner/name (defaults to origin; requires --security)"`
 	Args        []string `json:"args" args:"true" help:"Optional dependency MatchItem expression followed by optional path"`
 	Manager     []string `json:"manager,omitempty" flag:"manager" help:"Dependency manager to update: go, npm, pnpm, actions, image/docker, helm (repeatable or comma-separated)"`
 	Filter      []string `json:"filter,omitempty" flag:"filter" help:"Dependency filter patterns (MatchItem syntax) matched against name, manager, manager:name, manager:name@version, scope, and version; use path:/file: for manifest paths; supports comma-separated values and !exclusions"`
@@ -101,6 +106,24 @@ EXAMPLES:
 
 func (opts DepsUpdateOptions) Help() api.Text {
 	return clicky.Text(`Update direct package, GitHub Actions, image, and Helm chart dependencies.
+
+Use --security to select dependencies affected by open GitHub Dependabot alerts.
+Use --recursive to follow go.work use entries into sibling modules. Each GitHub
+checkout supplies its own alerts; --repo cannot override multiple repositories.
+Transitive findings include their Go import or Node lockfile dependency chains.
+Container image security updates use Trivy and support Kubernetes/Flux manifests
+and Dockerfile FROM/ARG base images. --manager image requires no GitHub token.
+Use --security --manager image --update to apply a compatible image upgrade
+that removes vulnerabilities without introducing new ones. Remaining findings
+are reported, and edits pin the scanned digest. --update is an alias for -y.
+Set GITHUB_TOKEN or GH_TOKEN with Dependabot alerts read permission. The repository
+defaults to origin; override it with --repo owner/name. All severities are included.
+Security updates target the latest safe stable release, including Go indirect
+requirements. Node transitives and unsupported sources are reported for manual
+remediation. Local resolved versions are checked so stale alerts cause no bump.
+Use --security --check to inspect, --security -y --dry-run to preview commands,
+and --security -y to apply. Unsafe explicit versions and Git SHA selections are
+refused. --check and --dry-run never write or stage.
 
 Dependencies are narrowed with --filter and/or the optional positional expr;
 both use commons MatchItem syntax, accept comma-separated values and
@@ -193,6 +216,7 @@ func runDeps(ctx context.Context, opts DepsOptions) (*depgraph.Export, error) {
 		return nil, err
 	}
 	return depgraph.Scan(ctx, path, depgraph.Options{
+		Recursive:       opts.Recursive,
 		Managers:        managers,
 		MaxDepth:        opts.Depth,
 		Filters:         splitCommaArgs(opts.Filter),
@@ -220,17 +244,20 @@ func runDepsUpdate(ctx context.Context, opts DepsUpdateOptions) (any, error) {
 		return nil, err
 	}
 	plans, err := depgraph.Update(ctx, path, depgraph.UpdateOptions{
-		Managers:  managers,
-		Filters:   updateFilters(opts.Filter, expr),
-		Kind:      opts.Kind,
-		Namespace: opts.Namespace,
-		Name:      opts.Name,
-		Selector:  opts.Selector,
-		Image:     opts.Image,
-		Chart:     opts.Chart,
+		Recursive:  opts.Recursive,
+		Security:   opts.Security,
+		Repository: opts.Repository,
+		Managers:   managers,
+		Filters:    updateFilters(opts.Filter, expr),
+		Kind:       opts.Kind,
+		Namespace:  opts.Namespace,
+		Name:       opts.Name,
+		Selector:   opts.Selector,
+		Image:      opts.Image,
+		Chart:      opts.Chart,
 		// --stable and -y both mean "highest stable, no prompting", which is
 		// exactly what --latest already does.
-		Latest:      opts.Latest || opts.Stable || opts.Yes,
+		Latest:      opts.Latest || opts.Stable || opts.Yes || opts.Update,
 		Interactive: opts.Interactive,
 		Version:     opts.Version,
 		Check:       opts.Check,
@@ -239,7 +266,7 @@ func runDepsUpdate(ctx context.Context, opts DepsUpdateOptions) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return api.NewTableFrom(plans), nil
+	return depgraph.UpdatePlans(plans), nil
 }
 
 // updateFilters combines --filter values with the optional positional expr into

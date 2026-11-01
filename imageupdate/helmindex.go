@@ -10,6 +10,7 @@ import (
 
 	"github.com/flanksource/commons/http"
 	"github.com/goccy/go-yaml"
+	"github.com/google/go-containerregistry/pkg/authn"
 )
 
 // HelmIndexClient lists available chart versions from a classic HTTP Helm
@@ -92,13 +93,29 @@ func (c *HTTPHelmIndexClient) authHeader(ctx context.Context, repoURL string) (s
 	if err != nil || u.Host == "" {
 		return "", nil
 	}
-	user, pass, err := c.creds.Resolve(ctx, u.Host)
+	auth, err := c.creds.Resolve(ctx, u.Host)
 	if err != nil {
 		return "", err
 	}
-	if user == "" && pass == "" {
+	cfg, err := authn.Authorization(ctx, auth)
+	if err != nil {
+		return "", fmt.Errorf("authorization for %s: %w", u.Host, err)
+	}
+	if cfg == nil {
+		return "", fmt.Errorf("missing authorization config for %s", u.Host)
+	}
+	if cfg.RegistryToken != "" {
+		return "Bearer " + cfg.RegistryToken, nil
+	}
+	if cfg.IdentityToken != "" {
+		return "", fmt.Errorf("%s: Docker identity tokens require an OCI registry token exchange; HTTP Helm indexes require basic or bearer credentials", u.Host)
+	}
+	if cfg.Auth != "" {
+		return "Basic " + cfg.Auth, nil
+	}
+	if cfg.Username == "" && cfg.Password == "" {
 		return "", nil
 	}
-	token := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+	token := base64.StdEncoding.EncodeToString([]byte(cfg.Username + ":" + cfg.Password))
 	return "Basic " + token, nil
 }

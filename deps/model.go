@@ -30,6 +30,7 @@ const (
 )
 
 type Options struct {
+	Recursive       bool
 	Managers        []Manager
 	Mode            Mode
 	MaxDepth        int
@@ -84,37 +85,39 @@ type Metadata struct {
 }
 
 type Node struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	Version    string  `json:"version,omitempty"`
-	Manager    Manager `json:"manager"`
-	Scope      string  `json:"scope,omitempty"`
-	Source     string  `json:"source,omitempty"`
-	Path       string  `json:"path,omitempty"`
-	Direct     bool    `json:"direct,omitempty"`
-	Dev        bool    `json:"dev,omitempty"`
-	Optional   bool    `json:"optional,omitempty"`
-	Local      bool    `json:"local,omitempty"`
-	Depth      int     `json:"depth"`
-	Circular   bool    `json:"circular,omitempty"`
-	Duplicate  *DupRef `json:"duplicate,omitempty"`
-	Children   []*Node `json:"children,omitempty"`
-	properties map[string]string
+	PackageName string  `json:"package_name,omitempty"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Version     string  `json:"version,omitempty"`
+	Manager     Manager `json:"manager"`
+	Scope       string  `json:"scope,omitempty"`
+	Source      string  `json:"source,omitempty"`
+	Path        string  `json:"path,omitempty"`
+	Direct      bool    `json:"direct,omitempty"`
+	Dev         bool    `json:"dev,omitempty"`
+	Optional    bool    `json:"optional,omitempty"`
+	Local       bool    `json:"local,omitempty"`
+	Depth       int     `json:"depth"`
+	Circular    bool    `json:"circular,omitempty"`
+	Duplicate   *DupRef `json:"duplicate,omitempty"`
+	Children    []*Node `json:"children,omitempty"`
+	properties  map[string]string
 }
 
 type FlatNode struct {
-	ID       string  `json:"id"`
-	Name     string  `json:"name"`
-	Version  string  `json:"version,omitempty"`
-	Manager  Manager `json:"manager"`
-	Scope    string  `json:"scope,omitempty"`
-	Source   string  `json:"source,omitempty"`
-	Path     string  `json:"path,omitempty"`
-	Direct   bool    `json:"direct,omitempty"`
-	Dev      bool    `json:"dev,omitempty"`
-	Optional bool    `json:"optional,omitempty"`
-	Local    bool    `json:"local,omitempty"`
-	Depth    int     `json:"depth"`
+	PackageName string  `json:"package_name,omitempty"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Version     string  `json:"version,omitempty"`
+	Manager     Manager `json:"manager"`
+	Scope       string  `json:"scope,omitempty"`
+	Source      string  `json:"source,omitempty"`
+	Path        string  `json:"path,omitempty"`
+	Direct      bool    `json:"direct,omitempty"`
+	Dev         bool    `json:"dev,omitempty"`
+	Optional    bool    `json:"optional,omitempty"`
+	Local       bool    `json:"local,omitempty"`
+	Depth       int     `json:"depth"`
 }
 
 type Edge struct {

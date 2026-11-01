@@ -4,16 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/mod/module"
 	"strings"
 
 	"github.com/flanksource/clicky/task"
 	flanksourceContext "github.com/flanksource/commons/context"
+	"github.com/flanksource/repomap/deps/security"
 )
 
 func resolveUpdateChoices(ctx context.Context, candidates []UpdateCandidate, opts UpdateOptions) ([]UpdateChoice, map[string]UpdatePlan) {
 	var registryCandidates []UpdateCandidate
 	for _, candidate := range candidates {
-		if candidate.git == nil && candidate.actionSkip == "" {
+		if candidate.git == nil && candidate.actionSkip == "" && candidate.discoveryError == "" && (candidate.Target == nil || candidate.Target.UnresolvedReason == "") {
 			registryCandidates = append(registryCandidates, candidate)
 		}
 	}
@@ -22,6 +24,14 @@ func resolveUpdateChoices(ctx context.Context, candidates []UpdateCandidate, opt
 	plansByKey := map[string]UpdatePlan{}
 	choices := make([]UpdateChoice, 0, len(candidates))
 	for _, candidate := range candidates {
+		if candidate.discoveryError != "" {
+			plansByKey[candidate.key()] = failedUpdatePlan(candidate, candidate.discoveryError)
+			continue
+		}
+		if candidate.Target != nil && candidate.Target.UnresolvedReason != "" {
+			plansByKey[candidate.key()] = skippedUpdatePlan(candidate, "not scanned: "+candidate.Target.UnresolvedReason)
+			continue
+		}
 		if candidate.actionSkip != "" {
 			plansByKey[candidate.key()] = skippedUpdatePlan(candidate, candidate.actionSkip)
 			continue
@@ -47,6 +57,15 @@ func resolveUpdateChoices(ctx context.Context, candidates []UpdateCandidate, opt
 		// same dependency may sit at different current versions even though they
 		// share one published-version list.
 		current := candidate.Current
+		if candidate.ImageSecurity != nil {
+			choice, plan := securityImageChoice(ctx, candidate, raw.versions, opts)
+			if choice.Candidate.Name != "" {
+				choices = append(choices, choice)
+			} else {
+				plansByKey[candidate.key()] = plan
+			}
+			continue
+		}
 		if candidate.Manager == ManagerActions {
 			tags, err := opts.actionResolver.Load(ctx, candidate.action.Repository)
 			if err != nil {
@@ -64,6 +83,38 @@ func resolveUpdateChoices(ctx context.Context, candidates []UpdateCandidate, opt
 			}
 		}
 		versions := updateableVersions(current, raw.versions)
+		if len(candidate.Security) > 0 {
+			if candidate.Manager == ManagerGo && module.IsPseudoVersion(opts.Version) {
+				if err := validateSecurityGoVersion(ctx, candidate, opts); err != nil {
+					plansByKey[candidate.key()] = failedUpdatePlan(candidate, err.Error())
+				} else {
+					choices = append(choices, UpdateChoice{Candidate: candidate, Versions: []string{opts.Version}, LatestPrerelease: opts.Version})
+				}
+				continue
+			}
+			if opts.Version != "" {
+				if err := security.Validate(opts.Version, candidate.Security); err != nil {
+					plansByKey[candidate.key()] = failedUpdatePlan(candidate, err.Error())
+					continue
+				}
+				if !containsString(versions, opts.Version) {
+					plansByKey[candidate.key()] = failedUpdatePlan(candidate, "selected version is not a published upgrade")
+					continue
+				}
+				versions = []string{opts.Version}
+			}
+			versions, err := securityVersions(candidate, versions)
+			if err != nil {
+				plansByKey[candidate.key()] = failedUpdatePlan(candidate, err.Error())
+				continue
+			}
+			if len(versions) == 0 {
+				plansByKey[candidate.key()] = skippedUpdatePlan(candidate, "manual remediation required: no safe stable release for this package identity")
+				continue
+			}
+			choices = append(choices, UpdateChoice{Candidate: candidate, Versions: versions, LatestStable: latestStableVersion(versions)})
+			continue
+		}
 		if len(versions) == 0 && !opts.Interactive && (candidate.Manager != ManagerGo || opts.Check || opts.Latest) {
 			continue
 		}
@@ -215,10 +266,10 @@ func AvailableDependencyVersions(ctx context.Context, runner CommandRunner, cand
 		cmd.Env = []string{"GOFLAGS=-mod=readonly"}
 	case ManagerNPM:
 		cmd.Name = "npm"
-		cmd.Args = []string{"view", candidate.Name, "versions", "--json"}
+		cmd.Args = []string{"view", candidate.packageName(), "versions", "--json"}
 	case ManagerPNPM:
 		cmd.Name = "pnpm"
-		cmd.Args = []string{"view", candidate.Name, "versions", "--json"}
+		cmd.Args = []string{"view", candidate.packageName(), "versions", "--json"}
 	default:
 		return nil, fmt.Errorf("dependency version lookup does not support manager %q", candidate.Manager)
 	}

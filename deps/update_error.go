@@ -19,6 +19,8 @@ func (e *UpdateError) Error() string { return e.cause.Error() }
 func (e *UpdateError) Unwrap() error { return e.cause }
 
 func finishUpdate(plans []UpdatePlan) ([]UpdatePlan, error) {
+	plans = coalesceSecurityPlans(plans)
+	plans = coalesceSecurityImages(plans)
 	var failures []error
 	ids := map[string]int{}
 	table := api.NewTableFrom(plans)
@@ -35,7 +37,7 @@ func finishUpdate(plans []UpdatePlan) ([]UpdatePlan, error) {
 			if !found {
 				id = len(failures) + 1
 				ids[key] = id
-				failures = append(failures, fmt.Errorf("[%d] %s (%s): %s", id, plan.Name, plan.File, key))
+				failures = append(failures, fmt.Errorf("[%d] %s: %s", id, updateFailureContext(plans, failure.label, failure.reason), key))
 			}
 			status = append(status, fmt.Sprintf("%s [%d]", failure.label, id))
 		}
@@ -51,4 +53,26 @@ func finishUpdate(plans []UpdatePlan) ([]UpdatePlan, error) {
 
 func commandFailure(cmd Command, result CommandResult, err error) string {
 	return fmt.Sprintf("%s (cwd %s): %v: %s", cmd.String(), cmd.Dir, err, strings.TrimSpace(result.Stderr+"\n"+result.Stdout))
+}
+
+func updateFailureContext(plans []UpdatePlan, label, reason string) string {
+	var files []string
+	dependencies, alerts := map[string]bool{}, map[string]bool{}
+	for _, plan := range plans {
+		failure := plan.Error
+		if label == "stage failed" {
+			failure = plan.StageError
+		}
+		if failure != reason {
+			continue
+		}
+		if !containsString(files, plan.File) {
+			files = append(files, plan.File)
+		}
+		dependencies[plan.File+"\x00"+plan.Name] = true
+		for _, alert := range plan.Security {
+			alerts[fmt.Sprint(alert.Number)+"\x00"+alert.URL] = true
+		}
+	}
+	return fmt.Sprintf("%s (%d dependencies, %d alerts)", strings.Join(files, ", "), len(dependencies), len(alerts))
 }

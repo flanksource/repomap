@@ -588,6 +588,15 @@ func updateTreeChoiceChips(n *updateChoiceTreeNode) string {
 		updateTreeStyled(string(candidate.Manager), managerStyle(candidate.Manager)),
 		updateTreeStyled("@"+candidate.Current, "font-mono text-muted"),
 	}
+	if len(candidate.Security) > 0 {
+		parts = append(parts, securitySummary(candidate.Security))
+	}
+	if candidate.ImageSecurity != nil {
+		parts = append(parts, imageSecuritySummary(candidate.ImageSecurity))
+	}
+	if len(candidate.ImportChains) > 0 {
+		parts = append(parts, importChainText(candidate.ImportChains))
+	}
 	if candidate.catalog != nil {
 		parts = append(parts, updateTreeStyled("catalog: "+cwdRelativePath(candidate.catalog.Workspace.File), "text-muted"))
 	}

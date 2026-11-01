@@ -98,6 +98,26 @@ local files.
 
 ### `deps update`
 
+Use `repomap deps update --security --check` to list updates for open GitHub Dependabot alerts. Set `GITHUB_TOKEN` or `GH_TOKEN` with Dependabot alerts read permission. The repository is inferred from `origin`; use `--repo owner/name` to override it. All severities are included, and dismissed or withdrawn alerts are excluded.
+
+Transitive security findings show their import chains in the terminal and structured `import_chains` in JSON. Go uses `go mod why -m` to show actual package imports; npm/pnpm use the local lockfile graph. Missing local paths are reported explicitly.
+
+For npm/pnpm, chains include only vulnerable versions within the selected workspace packages. pnpm peer variants retain their separate dependency graphs. A safe direct version does not hide a vulnerable nested copy; nested copies remain report-only findings that identify the parent dependency to update.
+
+Add `--recursive` to `deps` or `deps update` to follow the nearest `go.work` and its `use` entries, including sibling modules outside the selected directory. Modules and workspace cycles are deduplicated; missing use paths fail with the workspace file and path. Security mode reads alerts from each module's owning GitHub repository. Omit `--repo` when traversing multiple repositories.
+
+For container images, install [Trivy](https://trivy.dev/) and run `repomap deps update --security --manager image --check` to scan Kubernetes/Flux image references and Dockerfile base images. Use `repomap deps update --security --manager image --update` to apply fixes, or add `--dry-run` to preview. `--update` is an alias for `-y`. Dockerfile literal references and global ARG defaults are updated while preserving stages and expressions. A shared ARG controlling different image identities is rejected rather than silently modifying unscanned images.
+
+Image updates target the newest compatible published tag, keeping the current tag suffix (such as `-alpine`). Trivy scans both the current and target images. A target must remove at least one detected vulnerability and introduce none; remaining vulnerabilities are included in the results. Applied references retain the target tag and pin the exact scanned digest. Image-only security updates do not require a GitHub token. Scanner or registry failures return nonzero; tags with no available fix are reported for manual remediation.
+
+Image scans use Trivy's default platform; the reported findings describe that platform.
+
+Dockerfile bases supplied through ARGs without usable global defaults remain visible as `not scanned` findings, with the expression, file, and line. Other bases and dependency types continue. Repomap does not guess build-time values or edit unresolved references.
+
+Registry tag/index, digest, and image-label lookups reuse existing `docker login` credentials from `$DOCKER_CONFIG/config.json` or `~/.docker/config.json`, including `credsStore` and per-registry `credHelpers`. Helpers must be on `PATH`. Saved identity tokens retain the registry's token-exchange flow, and bearer tokens remain intact. Configured helper/configuration errors are reported; registries without saved credentials use anonymous access.
+
+Run `repomap deps update --security -y --dry-run --json` to preview commands or `repomap deps update --security -y` to apply the latest safe stable releases. Without `-y`, use the existing selection tree. Direct Go/npm/pnpm dependencies and Go indirect requirements can be updated. Node transitive dependencies, replacements, unsupported ecosystems, and package identity migrations require manual remediation and remain visible in results. Node version ranges require a lockfile to verify the installed version. Targets and resolved results are checked against the advisories before staging; GitHub alerts are read only and may remain open until GitHub scans the updated default branch.
+
 Preview or apply direct dependency updates across package manifests:
 
 ```bash
@@ -130,11 +150,23 @@ The `actions` manager scans `.github/workflows/*.yml|yaml` and composite `action
 
 pnpm workspace members share their owning workspace lockfile. Default and named catalog references are resolved before comparing versions, and catalog updates preserve the references in package manifests. Previews identify the catalog file and affected consumers. Selecting a catalog update affects every consumer of that entry, including consumers outside a file filter. Selecting different versions for the same catalog entry fails before writing.
 
+npm workspace members resolve installed versions from the owning root lockfile and update through npm's `--workspace` option. Shared lockfile writes run serially, and local workspace dependencies stay linked. `npm-shrinkwrap.json` takes precedence over `package-lock.json` when present. npm package aliases, including aliases in pnpm catalogs, match advisories and registry lookups by the actual package name while retaining the declared alias when updated. JSON exposes that registry identity as `package_name`; filters accept either name.
+
+```bash
+# Preview security updates for both Node package managers
+repomap deps update --security --manager npm,pnpm --check ./web
+
+# Apply security updates in the selected workspace
+repomap deps update --security --manager npm,pnpm --update ./web
+```
+
 Updates run package managers in lockfile-only mode with lifecycle scripts disabled. They do not install `node_modules`, build bundles, or run application tests. Root-package updates use pnpm's workspace-root flag, and overlapping workspaces update serially before their lockfiles are refreshed.
 
 Applied updates automatically stage only the updater's changes, including changed catalog and lockfiles. Existing staged and unstaged edits remain separate, including edits in the same tracked file. Applying updates requires a Git repository; unmerged targets and pre-existing untracked target files are rejected before writing. Newly generated lockfiles can be staged normally. Temporary staging artifacts live under `.tmp/`.
 
-Lookup, update, lockfile, and staging failures return a nonzero exit status with per-dependency results and command diagnostics. A shared failure is printed once on stderr; affected table rows refer to its number, such as `failed [1]`. JSON retains the full per-dependency `error` and `stage_error` fields. Failed mutating commands are not retried. If an update fails, its repository is not staged; inspect the reported changed files before rerunning. If staging conflicts with existing edits or the index changes concurrently, the real index is preserved and written files remain available for review with `git diff` and `git diff --cached`. Resolve overlapping edits and select the intended hunks deliberately with `git add -p -- <path>`; rerunning the updater does not stage changes already at the selected version. Repomap does not commit, push, reset, or stash changes.
+Discovery, lookup, update, lockfile, and staging failures are reported per affected dependency or source while independent updates continue. GitHub alert failures do not block image scans, and image scan failures do not block package updates. Requests sharing writable manifests, lockfiles, or catalogs stop together after a mutation failure; their changes remain unstaged. Successful independent groups can still update and stage, including within the same repository. The command returns nonzero after completing eligible work if any operation failed. Unresolved Dockerfile ARG findings alone are report-only.
+
+A shared failure is printed once on stderr; affected table rows refer to its number, such as `failed [1]`. JSON retains structured success and failure fields, including `written`, `staged`, `error`, and `stage_error`. Failed mutating commands are not retried. Conflicting staging patches remain unstaged while disjoint patches can publish. A concurrent index change prevents publication in that repository and preserves the real index; written files remain available for review with `git diff` and `git diff --cached`. Resolve overlapping edits and select the intended hunks deliberately with `git add -p -- <path>`; rerunning the updater does not stage changes already at the selected version. Repomap does not commit, push, reset, or stash changes.
 
 If an update is blocked by an unmerged target, removing conflict markers alone does not mark it resolved in Git. Review the resolution, then run `git add -- <path>` from the reported repository. Run `git diff --name-only --diff-filter=U` to check for remaining unmerged files. Once it prints no paths, rerun your original update command, for example `repomap deps update --filter '*flanksource*' --latest`.
 
@@ -358,3 +390,11 @@ fm, _ := conf.GetFileMap("cmd/main.go", "HEAD")
 fmt.Println(fm.Language)  // "go"
 fmt.Println(fm.Scopes)    // [go ci]
 ```
+
+## Security update diagnostics
+
+`repomap deps update --security --check` requires resolved package lockfiles. Missing lockfiles are reported with the owning package manager and directory. Optional npm peers that are not installed do not invalidate the graph; missing required entries remain errors.
+
+Repeated alerts are grouped by manifest, package, version and outcome, retaining advisory IDs and unique dependency chains. Image findings share a report across occurrences of the same scanned reference. Locally removed manifests and packages absent from the resolved graph are distinguished from inspection failures.
+
+Automatic Go security updates select stable releases. To select an advisory-published fixed commit explicitly, pass its full canonical pseudo-version with `--version` and filter to that module. Repomap resolves the exact module/version through Go and checks every applicable advisory before applying it. `--check` and `--dry-run` remain read-only.
