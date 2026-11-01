@@ -73,9 +73,6 @@ func pnpmPackageIndex(raw map[string]any) map[string]pnpmPackage {
 			data := asMap(value)
 			pkg := pnpmPackage{Name: name, Version: version, Key: key, Data: data, Children: pnpmDeps(data)}
 			out[pnpmPackageID(name, version)] = pkg
-			if _, ok := out[name]; !ok {
-				out[name] = pkg
-			}
 		}
 	}
 	return out
@@ -108,21 +105,25 @@ func addPNPMImporterDeps(parent *Node, importer map[string]any, packages map[str
 }
 
 func buildPNPMNode(name, version, scope string, depth int, dev, optional bool, packages map[string]pnpmPackage, seen map[string]bool) *Node {
-	version = stripPNPMPeerSuffix(version)
-	node := NewNode(ManagerPNPM, name, version)
+	packageName, reference := pnpmResolvedReference(name, version)
+	node := NewNode(ManagerPNPM, name, stripPNPMPeerSuffix(reference))
+	node.ID = NodeID(ManagerPNPM, name, reference)
+	if packageName != name {
+		node.PackageName = packageName
+	}
 	node.Depth = depth
 	node.Scope = scope
 	node.Dev = dev
 	node.Optional = optional
 	node.Local = isLocalRef(version)
-	pkg := packages[pnpmPackageID(name, version)]
-	if pkg.Name == "" {
-		pkg = packages[name]
+	pkg := packages[pnpmPackageID(packageName, reference)]
+	if pkg.Name == "" && !node.Local {
+		node.setProp("lock_error", "missing pnpm lock snapshot for "+pnpmPackageID(packageName, reference))
 	}
 	if pkg.Key != "" {
 		node.Source = pkg.Key
 	}
-	seenKey := pnpmPackageID(name, version)
+	seenKey := pnpmPackageID(packageName, reference)
 	if seen[seenKey] {
 		node.Circular = true
 		return node
@@ -143,7 +144,7 @@ func buildPNPMNode(name, version, scope string, depth int, dev, optional bool, p
 
 func pnpmDeps(data map[string]any) map[string]string {
 	out := map[string]string{}
-	for _, section := range []string{"dependencies", "optionalDependencies", "peerDependencies"} {
+	for _, section := range []string{"dependencies", "optionalDependencies"} {
 		for key, value := range asMap(data[section]) {
 			out[key] = pnpmDependencyVersion(value)
 		}
@@ -154,17 +155,17 @@ func pnpmDeps(data map[string]any) map[string]string {
 func pnpmDependencyVersion(value any) string {
 	switch v := value.(type) {
 	case string:
-		return stripPNPMPeerSuffix(v)
+		return v
 	case map[string]any:
 		if version := stringValue(v["version"]); version != "" {
-			return stripPNPMPeerSuffix(version)
+			return version
 		}
 		if specifier := stringValue(v["specifier"]); specifier != "" {
 			return specifier
 		}
 	case map[any]any:
 		if version := stringValue(v["version"]); version != "" {
-			return stripPNPMPeerSuffix(version)
+			return version
 		}
 	}
 	return ""
@@ -172,22 +173,24 @@ func pnpmDependencyVersion(value any) string {
 
 func splitPNPMPackageKey(key string) (string, string) {
 	key = strings.TrimPrefix(key, "/")
-	key = stripPNPMPeerSuffix(key)
+	peer := ""
 	if idx := strings.Index(key, "("); idx >= 0 {
-		key = key[:idx]
+		key, peer = key[:idx], key[idx:]
 	}
 	if strings.HasPrefix(key, "@") {
 		idx := strings.LastIndex(key, "@")
 		if idx > 0 {
-			return key[:idx], key[idx+1:]
+			return key[:idx], key[idx+1:] + peer
 		}
-		return key, ""
 	}
 	name, version, ok := strings.Cut(key, "@")
-	if !ok {
-		return key, ""
+	if ok && name != "" {
+		return name, version + peer
 	}
-	return name, version
+	if index := strings.LastIndex(key, "/"); index > 0 {
+		return key[:index], key[index+1:] + peer
+	}
+	return key, ""
 }
 
 func stripPNPMPeerSuffix(value string) string {
@@ -201,7 +204,17 @@ func pnpmPackageID(name, version string) string {
 	if version == "" {
 		return name
 	}
-	return name + "@" + stripPNPMPeerSuffix(version)
+	return name + "@" + version
+}
+
+func pnpmResolvedReference(name, reference string) (string, string) {
+	if strings.Contains(stripPNPMPeerSuffix(reference), "@") {
+		actual, version := splitPNPMPackageKey(reference)
+		if version != "" {
+			return actual, version
+		}
+	}
+	return name, reference
 }
 
 func asMap(value any) map[string]any {

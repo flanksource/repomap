@@ -16,9 +16,20 @@ func updateLaneFailed(batches []updateBatch, plans []UpdatePlan) bool {
 	return false
 }
 
-func markBlockedBatch(batch updateBatch, plans []UpdatePlan) {
+func markBlockedBatch(batch updateBatch, plans []UpdatePlan, lane []updateBatch) {
+	reason := "not executed after shared-file update failure"
+	for _, failed := range lane {
+		for _, i := range failed.Indexes {
+			if plans[i].Error != "" {
+				reason = "not executed after failure in " + plans[i].Name + " (" + plans[i].File + ")"
+				break
+			}
+		}
+	}
 	for _, i := range batch.Indexes {
-		plans[i].Skipped = "not executed after lane failure"
+		if plans[i].Error == "" {
+			plans[i].Skipped = reason
+		}
 	}
 }
 

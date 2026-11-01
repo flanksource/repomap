@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -8,15 +9,23 @@ import (
 	"github.com/flanksource/repomap/deps/internal/pnpm"
 )
 
-func discoverUpdateProjects(root string, managers []Manager) ([]Project, error) {
+func discoverUpdateProjects(root string, managers []Manager, recursive bool) ([]Project, error) {
 	selected := managerSet(managers)
 	lookup := slices.Clone(managers)
 	if selected[ManagerPNPM] && !selected[ManagerNPM] {
 		lookup = append(lookup, ManagerNPM)
 	}
 	projects, _, err := Discover(root, lookup)
-	if err != nil {
+	if err != nil && (!recursive || !selected[ManagerGo] || !errors.Is(err, ErrNoDependencies)) {
 		return nil, err
+	}
+	if selected[ManagerGo] {
+		expanded, expandErr := expandGoWorkProjects(root, projects, recursive)
+		err = expandErr
+		if err != nil {
+			return projects, err
+		}
+		projects = expanded
 	}
 	var out []Project
 	seen := map[string]bool{}
@@ -79,6 +88,12 @@ func includeCatalogConsumers(candidates []UpdateCandidate, requests []updateRequ
 
 func workspaceFiles(c UpdateCandidate) []string {
 	var files []string
+	if c.npmWorkspace != nil {
+		return []string{filepath.Join(c.Dir, "package.json"), filepath.Join(c.npmWorkspace.Root, "package-lock.json"), filepath.Join(c.npmWorkspace.Root, "npm-shrinkwrap.json")}
+	}
+	if c.Manager == ManagerNPM && len(c.Security) > 0 {
+		files = append(files, filepath.Join(c.Dir, "npm-shrinkwrap.json"))
+	}
 	for _, file := range updatedRepoFiles(c) {
 		files = append(files, filepath.Join(c.Dir, filepath.FromSlash(file)))
 	}

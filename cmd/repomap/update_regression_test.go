@@ -85,7 +85,7 @@ var _ = Describe("dependency update command", func() {
 		Expect(rows[0]["error"]).To(ContainSubstring("9.9.9"))
 		Expect(rows[0]["error"]).To(ContainSubstring("cwd"))
 		Expect(rows[0]["error"]).To(ContainSubstring("NO_MATCHING_VERSION"))
-		Expect(rows[0]["command"]).To(ContainSubstring("--workspace-root"))
+		Expect(rows[0]["command"]).To(ContainElement("--workspace-root"))
 		Expect(os.ReadFile(filepath.Join(dir, ".git/index"))).To(Equal(original))
 	})
 

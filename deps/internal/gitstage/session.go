@@ -52,6 +52,11 @@ func (s *Session) snapshot(ctx context.Context, dir string, paths []string) erro
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dir, path)
 		}
+		var err error
+		path, err = physicalFilePath(path)
+		if err != nil {
+			return err
+		}
 		rel, err := filepath.Rel(s.Root, path)
 		if err != nil {
 			return err
@@ -86,6 +91,22 @@ func (s *Session) snapshot(ctx context.Context, dir string, paths []string) erro
 	return nil
 }
 
+func physicalFilePath(path string) (string, error) {
+	dir := filepath.Dir(path)
+	parts := []string{filepath.Base(path)}
+	for {
+		physical, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(append([]string{physical}, parts...)...), nil
+		}
+		if !os.IsNotExist(err) || filepath.Dir(dir) == dir {
+			return "", err
+		}
+		parts = append([]string{filepath.Base(dir)}, parts...)
+		dir = filepath.Dir(dir)
+	}
+}
+
 func (s *Session) Changed() ([]string, error) {
 	var paths []string
 	for path, before := range s.before {
@@ -102,6 +123,11 @@ func (s *Session) Changed() ([]string, error) {
 }
 
 func (s *Session) Stage(ctx context.Context) ([]string, error) {
+	result := Publish(ctx, []*Session{s})[0]
+	return result.Paths, result.Error
+}
+
+func (s *Session) apply(ctx context.Context, candidate string) ([]string, error) {
 	changed, err := s.Changed()
 	if err != nil || len(changed) == 0 {
 		return changed, err
@@ -118,20 +144,8 @@ func (s *Session) Stage(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	candidate := filepath.Join(s.scratch, "candidate-index")
-	if len(s.original) > 0 {
-		err = os.WriteFile(candidate, s.original, 0o600)
-	} else {
-		_, err = runGit(ctx, s.Root, candidate, nil, "read-tree", "--empty")
-	}
-	if err != nil {
-		return nil, err
-	}
 	if _, err = runGit(ctx, s.Root, candidate, patch, "apply", "--cached", "--3way", "--whitespace=nowarn", "-"); err != nil {
 		return nil, fmt.Errorf("cannot stage updater changes; original index preserved: %w\n%s", err, s.stagingNextSteps(changed))
-	}
-	if err = s.publish(candidate); err != nil {
-		return nil, fmt.Errorf("%w\n%s", err, s.stagingNextSteps(changed))
 	}
 	return changed, nil
 }

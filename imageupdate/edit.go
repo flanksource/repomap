@@ -19,9 +19,10 @@ type EditResult struct {
 }
 
 // valueLineRe captures, on a `key: value` line:
-//   1 the prefix (indent + key + colon + spaces, optional leading "- ")
-//   2/3/4 the value (double-quoted / single-quoted / bare)
-//   5 the trailing remainder (spaces + optional comment)
+//
+//	1 the prefix (indent + key + colon + spaces, optional leading "- ")
+//	2/3/4 the value (double-quoted / single-quoted / bare)
+//	5 the trailing remainder (spaces + optional comment)
 var valueLineRe = regexp.MustCompile(`^(\s*(?:-\s+)?[^:\s]+:\s*)(?:"([^"]*)"|'([^']*)'|(\S+))(\s*(?:#.*)?)$`)
 
 // Edit replaces the value on t.FieldLine with newValue, preserving indentation,
@@ -29,6 +30,9 @@ var valueLineRe = regexp.MustCompile(`^(\s*(?:-\s+)?[^:\s]+:\s*)(?:"([^"]*)"|'([
 // unit-testable without disk I/O. The edited content is re-parsed to guarantee
 // it still forms valid YAML before being returned.
 func Edit(content string, t UpdateTarget, newValue string) (EditResult, error) {
+	if t.Dockerfile {
+		return editDockerfile(content, t, newValue)
+	}
 	lines := strings.Split(content, "\n")
 	if t.FieldLine < 1 || t.FieldLine > len(lines) {
 		return EditResult{}, fmt.Errorf("%s: field line %d out of range (1..%d)", t.File, t.FieldLine, len(lines))

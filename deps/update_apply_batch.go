@@ -9,7 +9,9 @@ import (
 
 	"github.com/flanksource/clicky/task"
 	flanksourceContext "github.com/flanksource/commons/context"
+	"github.com/flanksource/repomap/deps/internal/npm"
 	"github.com/flanksource/repomap/deps/internal/pnpm"
+	"github.com/flanksource/repomap/deps/security"
 )
 
 // updateRequest pairs a candidate with the version the caller settled on, so
@@ -24,12 +26,14 @@ type updateRequest struct {
 // updates written to the same manifest under the same dependency section.
 // Image and Helm requests are never batched — each rewrites its own manifest.
 type updateBatch struct {
-	Manager   Manager
-	Dir       string
-	File      string
-	Scope     string
-	Indexes   []int
-	workspace *pnpm.Workspace
+	paths        []string
+	Manager      Manager
+	Dir          string
+	File         string
+	Scope        string
+	Indexes      []int
+	workspace    *pnpm.Workspace
+	npmWorkspace *npm.Workspace
 }
 
 // applyUpdateRequests applies every request and returns the resulting plans
@@ -41,29 +45,45 @@ func applyUpdateRequests(ctx context.Context, requests []updateRequest, opts Upd
 		plans[i] = planFromCandidate(request.Candidate)
 		plans[i].NewVersion = request.Version
 	}
-	if err := validateCatalogSelections(requests); err != nil {
-		for i := range plans {
-			plans[i].Error = err.Error()
-		}
-	} else {
-		stages, err := beginUpdateStages(ctx, requests, opts)
-		if err != nil {
-			for i := range plans {
-				plans[i].Error = err.Error()
+	for _, lane := range groupUpdateBatchesIntoLanes(groupUpdateRequestsIntoBatches(requests)) {
+		var group []updateRequest
+		for _, b := range lane.Batches {
+			for _, i := range b.Indexes {
+				group = append(group, requests[i])
 			}
-		} else {
-			runUpdateLanes(ctx, groupUpdateBatchesIntoLanes(groupUpdateRequestsIntoBatches(requests)), requests, plans, opts)
-			refreshUpdateWorkspaces(ctx, requests, plans, opts)
-			verifyGitPins(ctx, requests, plans, opts)
-			finishUpdateStages(ctx, plans, stages)
+		}
+		if err := validateUpdateRequests(group); err != nil {
+			for _, b := range lane.Batches {
+				for _, i := range b.Indexes {
+					plans[i].Error = err.Error()
+				}
+			}
 		}
 	}
+	stages := beginUpdateStages(ctx, requests, plans, opts)
+	runUpdateLanes(ctx, groupUpdateBatchesIntoLanes(groupUpdateRequestsIntoBatches(requests)), requests, plans, opts)
+	refreshUpdateWorkspaces(ctx, requests, plans, opts)
+	verifyGitPins(ctx, requests, plans, opts)
+	verifySecurityUpdates(ctx, requests, plans, opts)
+	finishUpdateStages(ctx, plans, stages)
 
 	plansByKey := make(map[string]UpdatePlan, len(requests))
 	for i, request := range requests {
 		plansByKey[request.Candidate.key()] = plans[i]
 	}
 	return plansByKey
+}
+
+func validateUpdateRequests(requests []updateRequest) error {
+	if err := validateCatalogSelections(requests); err != nil {
+		return err
+	}
+	for _, request := range requests {
+		if err := security.Validate(request.Version, request.Candidate.Security); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // groupUpdateRequestsIntoBatches collapses package-manager requests that share a
@@ -78,16 +98,19 @@ func groupUpdateRequestsIntoBatches(requests []updateRequest) []updateBatch {
 		key := updateBatchKey(request)
 		if j, ok := indexByKey[key]; ok {
 			batches[j].Indexes = append(batches[j].Indexes, i)
+			batches[j].paths = append(batches[j].paths, workspaceFiles(candidate)...)
 			continue
 		}
 		indexByKey[key] = len(batches)
 		batches = append(batches, updateBatch{
-			Manager:   candidate.Manager,
-			Dir:       candidate.Dir,
-			File:      candidate.File,
-			Scope:     candidate.Scope,
-			Indexes:   []int{i},
-			workspace: candidate.workspace,
+			paths:        workspaceFiles(candidate),
+			Manager:      candidate.Manager,
+			Dir:          candidate.Dir,
+			File:         candidate.File,
+			Scope:        candidate.Scope,
+			Indexes:      []int{i},
+			workspace:    candidate.workspace,
+			npmWorkspace: candidate.npmWorkspace,
 		})
 	}
 	return batches
@@ -138,7 +161,28 @@ func groupUpdateBatchesIntoLanes(batches []updateBatch) []updateLane {
 }
 
 func (b updateBatch) overlaps(other updateBatch) bool {
-	return b.laneKey() == other.laneKey() || b.workspace != nil && b.workspace.Contains(other.Dir) || other.workspace != nil && other.workspace.Contains(b.Dir)
+	if b.Manager == ManagerPNPM && other.Manager == ManagerPNPM && (b.workspace != nil && b.workspace.Contains(other.Dir) || other.workspace != nil && other.workspace.Contains(b.Dir)) {
+		return true
+	}
+	for _, a := range b.paths {
+		for _, c := range other.paths {
+			if sameWritePath(a, c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameWritePath(a, b string) bool {
+	canonical := func(p string) string {
+		dir := filepath.Dir(p)
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, filepath.Base(p))
+		}
+		return filepath.Clean(p)
+	}
+	return canonical(a) == canonical(b)
 }
 
 func (b updateBatch) laneKey() string {
@@ -150,6 +194,9 @@ func (b updateBatch) laneKey() string {
 	}
 	if b.workspace != nil {
 		return "pnpm:" + b.workspace.Root
+	}
+	if b.npmWorkspace != nil {
+		return "npm:" + b.npmWorkspace.Root
 	}
 	return "pkg:" + b.Dir
 }
@@ -163,7 +210,7 @@ func runUpdateLanes(ctx context.Context, lanes []updateLane, requests []updateRe
 	if len(lanes) == 1 {
 		for _, batch := range lanes[0].Batches {
 			if updateLaneFailed(lanes[0].Batches, plans) {
-				markBlockedBatch(batch, plans)
+				markBlockedBatch(batch, plans, lanes[0].Batches)
 				continue
 			}
 			applyUpdateBatch(ctx, batch, requests, plans, opts)
@@ -176,7 +223,7 @@ func runUpdateLanes(ctx context.Context, lanes []updateLane, requests []updateRe
 		group.Add(updateLaneTaskName(batches), func(_ flanksourceContext.Context, tk *task.Task) (int, error) {
 			for _, batch := range batches {
 				if updateLaneFailed(batches, plans) {
-					markBlockedBatch(batch, plans)
+					markBlockedBatch(batch, plans, batches)
 					continue
 				}
 				tk.Infof("updating %d %s %s", len(batch.Indexes), batch.Manager, pluralizeDependency(len(batch.Indexes)))
@@ -229,6 +276,12 @@ func updateBatchKey(request updateRequest) string {
 
 // applyUpdateBatch records a failed mutating command without retrying it.
 func applyUpdateBatch(ctx context.Context, batch updateBatch, requests []updateRequest, plans []UpdatePlan, opts UpdateOptions) {
+	if err := ctx.Err(); err != nil {
+		for _, i := range batch.Indexes {
+			plans[i].Error = err.Error()
+		}
+		return
+	}
 	if batch.Manager == ManagerActions {
 		applyActionBatch(ctx, batch, requests, plans, opts)
 		return
@@ -277,7 +330,7 @@ func applyUpdateBatch(ctx context.Context, batch updateBatch, requests []updateR
 	})
 	targets := make([]string, 0, len(runnable))
 	for _, i := range runnable {
-		targets = append(targets, requests[i].Candidate.Name+"@"+requests[i].Version)
+		targets = append(targets, updateTargetSpec(requests[i].Candidate, requests[i].Version))
 	}
 
 	cmd, err := updateBatchCommand(batch.Manager, batch.Dir, batch.Scope, targets)

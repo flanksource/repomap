@@ -16,12 +16,18 @@ const (
 // manifest file. FieldLine is the 1-based absolute line of the value to edit and
 // is the anchor the editor uses for surgical, comment-preserving replacement.
 type UpdateTarget struct {
-	Ref           kubernetes.KubernetesRef `json:"ref"`
-	Kind          TargetKind               `json:"kind"`
-	File          string                   `json:"file"`
-	FieldLine     int                      `json:"field_line"`
-	FieldJSONPath string                   `json:"field_path"`
-	CurrentValue  string                   `json:"current_value"`
+	UnresolvedReason      string                   `json:"unresolved_reason,omitempty"`
+	DockerfileValue       string                   `json:"-"`
+	DockerfilePrefix      string                   `json:"-"`
+	DockerfileSuffix      string                   `json:"-"`
+	DockerfileExpressions []DockerfileExpression   `json:"-"`
+	Dockerfile            bool                     `json:"dockerfile,omitempty"`
+	Ref                   kubernetes.KubernetesRef `json:"ref"`
+	Kind                  TargetKind               `json:"kind"`
+	File                  string                   `json:"file"`
+	FieldLine             int                      `json:"field_line"`
+	FieldJSONPath         string                   `json:"field_path"`
+	CurrentValue          string                   `json:"current_value"`
 
 	// Image is set when Kind == TargetImage and decomposes CurrentValue into its
 	// registry, repository, tag, and digest components.

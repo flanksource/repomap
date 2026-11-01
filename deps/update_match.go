@@ -99,6 +99,7 @@ func (c UpdateCandidate) matches(patterns []string) bool {
 
 func (c UpdateCandidate) matchValues() []string {
 	return []string{
+		c.PackageName,
 		c.Name,
 		string(c.Manager),
 		fmt.Sprintf("%s:%s", c.Manager, c.Name),
@@ -106,6 +107,13 @@ func (c UpdateCandidate) matchValues() []string {
 		c.Scope,
 		c.Current,
 	}
+}
+
+func (c UpdateCandidate) packageName() string {
+	if c.PackageName != "" {
+		return c.PackageName
+	}
+	return c.Name
 }
 
 type updatePatternSet struct {

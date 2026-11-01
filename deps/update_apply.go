@@ -2,12 +2,21 @@ package deps
 
 import (
 	"fmt"
+	"path/filepath"
 
+	"github.com/flanksource/repomap/deps/internal/npm"
 	"github.com/flanksource/repomap/deps/internal/pnpm"
 )
 
 func updateCommand(candidate UpdateCandidate, version string) (Command, error) {
-	return updateBatchCommand(candidate.Manager, candidate.Dir, candidate.Scope, []string{candidate.Name + "@" + version})
+	return updateBatchCommand(candidate.Manager, candidate.Dir, candidate.Scope, []string{updateTargetSpec(candidate, version)})
+}
+
+func updateTargetSpec(candidate UpdateCandidate, version string) string {
+	if candidate.alias != nil {
+		version = candidate.alias.Pin(version)
+	}
+	return candidate.Name + "@" + version
 }
 
 // updateBatchCommand builds the single command that updates every target in one
@@ -18,7 +27,20 @@ func updateBatchCommand(manager Manager, dir, scope string, targets []string) (C
 	case ManagerGo:
 		return Command{Dir: dir, Name: "go", Args: append([]string{"get"}, targets...)}, nil
 	case ManagerNPM:
-		return Command{Dir: dir, Name: "npm", Args: packageManagerArgs([]string{"install", "--package-lock-only", "--ignore-scripts"}, scope, targets)}, nil
+		args := []string{"install", "--package-lock-only", "--ignore-scripts"}
+		workspace, err := npm.Find(dir)
+		if err != nil {
+			return Command{}, err
+		}
+		if workspace != nil && workspace.Root != dir {
+			relative, err := filepath.Rel(workspace.Root, dir)
+			if err != nil {
+				return Command{}, err
+			}
+			args = append(args, "--workspace", filepath.ToSlash(relative))
+			dir = workspace.Root
+		}
+		return Command{Dir: dir, Name: "npm", Args: packageManagerArgs(args, scope, targets)}, nil
 	case ManagerPNPM:
 		workspace, err := pnpm.Find(dir)
 		if err != nil {

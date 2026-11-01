@@ -3,9 +3,12 @@ package deps
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/flanksource/repomap/deps/internal/nodespec"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 type packageJSON struct {
@@ -26,6 +29,9 @@ type packageLock struct {
 }
 
 type packageLockItem struct {
+	PeerDependenciesMeta map[string]struct {
+		Optional bool `json:"optional"`
+	} `json:"peerDependenciesMeta"`
 	Name                 string            `json:"name"`
 	Version              string            `json:"version"`
 	Resolved             string            `json:"resolved"`
@@ -92,6 +98,9 @@ func addPackageJSONDeps(root *Node, deps map[string]string, scope string, dev, o
 	sort.Strings(keys)
 	for _, name := range keys {
 		child := NewNode(ManagerNPM, name, deps[name])
+		if spec, err := nodespec.Parse(name, deps[name]); err == nil && spec.Alias {
+			child.PackageName = spec.PackageName
+		}
 		child.Depth = 1
 		child.Direct = true
 		child.Scope = scope
@@ -125,6 +134,36 @@ func packageLockV2Tree(path string, lock packageLock) *Node {
 	root.Path = path
 	root.Source = filepath.Base(path)
 	root.Children = packageLockChildren("", rootPkg, lock.Packages, 1, map[string]bool{})
+	workspaceKeys := map[string]bool{}
+	for key, item := range lock.Packages {
+		if item.Link {
+			workspaceKeys[item.Resolved] = true
+		}
+		if key != "" && !strings.Contains(key, "node_modules/") && item.Name != "" {
+			workspaceKeys[key] = true
+		}
+	}
+	keys := make([]string, 0, len(workspaceKeys))
+	for key := range workspaceKeys {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		item, ok := lock.Packages[key]
+		if !ok {
+			continue
+		}
+		name := item.Name
+		if name == "" {
+			name = filepath.Base(key)
+		}
+		workspace := NewNode(ManagerNPM, name, item.Version)
+		workspace.Path = key
+		workspace.Source = "workspace"
+		workspace.Direct = true
+		workspace.Children = packageLockChildren(key, item, lock.Packages, 2, map[string]bool{key: true})
+		root.Children = append(root.Children, workspace)
+	}
 	sortChildren(root)
 	return root
 }
@@ -150,11 +189,27 @@ func packageLockChildren(parentPath string, item packageLockItem, packages map[s
 		sort.Strings(keys)
 		for _, depName := range keys {
 			childPath, childItem, ok := findPackageLockChild(parentPath, depName, packages)
+			if !ok && (depScope.scope == "optionalDependencies" || depScope.scope == "peerDependencies" && item.PeerDependenciesMeta[depName].Optional) {
+				continue
+			}
+			if ok && childItem.Link {
+				if linked, found := packages[childItem.Resolved]; found {
+					childPath, childItem = childItem.Resolved, linked
+				}
+			}
 			version := depScope.deps[depName]
 			if ok && childItem.Version != "" {
 				version = childItem.Version
 			}
 			child := NewNode(ManagerNPM, depName, version)
+			if childItem.Name != "" && childItem.Name != depName {
+				child.PackageName = childItem.Name
+			} else if spec, err := nodespec.Parse(depName, depScope.deps[depName]); err == nil && spec.Alias {
+				child.PackageName = spec.PackageName
+			}
+			if !ok {
+				child.setProp("lock_error", "missing npm lock entry for "+depName)
+			}
 			child.Depth = depth
 			child.Direct = depth == 1
 			child.Scope = depScope.scope
@@ -176,14 +231,19 @@ func packageLockChildren(parentPath string, item packageLockItem, packages map[s
 }
 
 func findPackageLockChild(parentPath, name string, packages map[string]packageLockItem) (string, packageLockItem, bool) {
-	candidates := []string{}
-	if parentPath != "" {
-		candidates = append(candidates, parentPath+"/node_modules/"+name)
-	}
-	candidates = append(candidates, "node_modules/"+name)
-	for _, candidate := range candidates {
-		if item, ok := packages[candidate]; ok {
-			return candidate, item, true
+	for dir := parentPath; ; {
+		if path.Base(dir) != "node_modules" {
+			candidate := path.Join(dir, "node_modules", name)
+			if item, ok := packages[candidate]; ok {
+				return candidate, item, true
+			}
+		}
+		if dir == "" {
+			break
+		}
+		dir = path.Dir(dir)
+		if dir == "." {
+			dir = ""
 		}
 	}
 	return "", packageLockItem{}, false

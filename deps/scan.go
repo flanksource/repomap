@@ -38,6 +38,9 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 	var packageErr error
 	if scanPackages {
 		projects, warnings, packageErr = discoverOffline(absPath, packageManagers)
+		if (packageErr == nil || opts.Recursive && errors.Is(packageErr, ErrNoDependencies)) && (len(packageManagers) == 0 || managerSet(packageManagers)[ManagerGo]) {
+			projects, packageErr = expandGoWorkProjects(absPath, projects, opts.Recursive)
+		}
 		if packageErr != nil && !scanImages {
 			return nil, packageErr
 		}

@@ -3,8 +3,10 @@ package deps
 import (
 	"context"
 	"fmt"
+	"golang.org/x/mod/module"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/flanksource/repomap/deps/security"
 )
 
 // applyExplicitVersionUpdates applies opts.Version to every candidate. For
@@ -14,14 +16,19 @@ func applyExplicitVersionUpdates(ctx context.Context, candidates []UpdateCandida
 	plansByKey := make(map[string]UpdatePlan, len(candidates))
 	var requests []updateRequest
 	for _, candidate := range candidates {
+		if candidate.ImageSecurity != nil {
+			resolved, err := resolveSecurityImage(ctx, candidate, opts.Version, opts)
+			if err != nil {
+				plansByKey[candidate.key()] = failedUpdatePlan(candidate, err.Error())
+				continue
+			}
+			candidate = resolved
+		}
 		if skipped, ok := explicitVersionSkip(ctx, candidate, opts); ok {
 			plansByKey[candidate.key()] = skipped
 			continue
 		}
 		requests = append(requests, updateRequest{Candidate: candidate, Version: opts.Version})
-	}
-	if plans, err := finishUpdate(orderedUpdatePlans(candidates, plansByKey)); err != nil {
-		return plans
 	}
 	for key, plan := range applyUpdateRequests(ctx, requests, opts) {
 		plansByKey[key] = plan
@@ -33,6 +40,33 @@ func applyExplicitVersionUpdates(ctx context.Context, candidates []UpdateCandida
 // applied to. Image and Helm targets are validated against their published
 // versions here; package managers validate the version themselves.
 func explicitVersionSkip(ctx context.Context, candidate UpdateCandidate, opts UpdateOptions) (UpdatePlan, bool) {
+	if candidate.git != nil {
+		return failedUpdatePlan(candidate, "Git sourced dependency requires the interactive v picker for SHA selection"), true
+	}
+	if candidate.discoveryError != "" {
+		return failedUpdatePlan(candidate, candidate.discoveryError), true
+	}
+	if candidate.Target != nil && candidate.Target.UnresolvedReason != "" {
+		return skippedUpdatePlan(candidate, "not scanned: "+candidate.Target.UnresolvedReason), true
+	}
+	if len(candidate.Security) > 0 {
+		if candidate.Manager == ManagerGo && module.IsPseudoVersion(opts.Version) {
+			if err := validateSecurityGoVersion(ctx, candidate, opts); err != nil {
+				return failedUpdatePlan(candidate, err.Error()), true
+			}
+			return UpdatePlan{}, false
+		}
+		if err := security.Validate(opts.Version, candidate.Security); err != nil {
+			return failedUpdatePlan(candidate, err.Error()), true
+		}
+		available, err := AvailableDependencyVersions(ctx, opts.Runner, candidate)
+		if err != nil {
+			return failedUpdatePlan(candidate, err.Error()), true
+		}
+		if !containsString(available, opts.Version) {
+			return failedUpdatePlan(candidate, fmt.Sprintf("version %q is not published", opts.Version)), true
+		}
+	}
 	if candidate.actionSkip != "" {
 		return skippedUpdatePlan(candidate, candidate.actionSkip), true
 	}
@@ -95,7 +129,7 @@ func applyLatestUpdates(ctx context.Context, candidates []UpdateCandidate, choic
 			plansByKey[key] = skippedUpdatePlan(candidate, "no stable version available")
 			continue
 		}
-		requests = append(requests, updateRequest{Candidate: candidate, Version: choice.LatestStable})
+		requests = append(requests, updateRequest{Candidate: choice.Candidate, Version: choice.LatestStable})
 	}
 	requests, failed := raiseGoLatestToRequirements(ctx, requests, opts)
 	for key, plan := range failed {
