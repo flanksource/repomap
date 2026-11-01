@@ -30,10 +30,11 @@ replace github.com/acme/local => ../local
 `)
 	writeFile(t, filepath.Join(dir, "web", "package.json"), `{
   "name": "web",
-  "dependencies": {"left-pad": "^1.3.0", "local-tool": "file:../tool"},
+  "dependencies": {"left-pad": "^1.3.0", "local-tool": "file:../../tool"},
   "devDependencies": {"typescript": "~5.5.0"}
 }`)
 	writeFile(t, filepath.Join(dir, "web", "package-lock.json"), `{"lockfileVersion": 3}`)
+	writeFile(t, filepath.Join(filepath.Dir(dir), "tool", "package.json"), `{"name": "local-tool", "version": "0.1.0"}`)
 	writeFile(t, filepath.Join(dir, "pnpm-app", "package.json"), `{
   "name": "pnpm-app",
   "dependencies": {"@scope/pkg": "2.0.0"},
@@ -46,9 +47,13 @@ replace github.com/acme/local => ../local
 		t.Fatal(err)
 	}
 	names := updateCandidateLabels(got)
+	// Local links are candidates (their source can switch); workspace members
+	// and indirect requires are not.
 	want := []string{
 		"go:github.com/acme/direct:require:v1.2.3",
+		"go:github.com/acme/local:require:v0.2.0",
 		"npm:left-pad:dependencies:^1.3.0",
+		"npm:local-tool:dependencies:file:../../tool",
 		"npm:typescript:devDependencies:~5.5.0",
 		"pnpm:@scope/pkg:dependencies:2.0.0",
 	}

@@ -24,11 +24,15 @@ func applyExplicitVersionUpdates(ctx context.Context, candidates []UpdateCandida
 			}
 			candidate = resolved
 		}
+		if candidate.localNeedsSourceSwitch() && opts.Source != UpdateSourceRemote {
+			plansByKey[candidate.key()] = skippedUpdatePlan(candidate, localLinkSkipReason)
+			continue
+		}
 		if skipped, ok := explicitVersionSkip(ctx, candidate, opts); ok {
 			plansByKey[candidate.key()] = skipped
 			continue
 		}
-		requests = append(requests, updateRequest{Candidate: candidate, Version: opts.Version})
+		requests = append(requests, updateRequest{Candidate: candidate, Version: opts.Version, Source: opts.Source})
 	}
 	for key, plan := range applyUpdateRequests(ctx, requests, opts) {
 		plansByKey[key] = plan
@@ -70,7 +74,7 @@ func explicitVersionSkip(ctx context.Context, candidate UpdateCandidate, opts Up
 	if candidate.actionSkip != "" {
 		return skippedUpdatePlan(candidate, candidate.actionSkip), true
 	}
-	if selectedVersionIsCurrent(candidate.Current, opts.Version) {
+	if requestIsNoop(updateRequest{Candidate: candidate, Version: opts.Version, Source: opts.Source}) {
 		return skippedUpdatePlan(candidate, "already at selected version"), true
 	}
 	if candidate.Manager == ManagerActions {
@@ -125,11 +129,25 @@ func applyLatestUpdates(ctx context.Context, candidates []UpdateCandidate, choic
 			plansByKey[key] = skippedUpdatePlan(candidate, "already up to date")
 			continue
 		}
-		if choice.LatestStable == "" {
+		if candidate.localNeedsSourceSwitch() && opts.Source != UpdateSourceRemote {
+			plansByKey[key] = skippedUpdatePlan(candidate, localLinkSkipReason)
+			continue
+		}
+		version := choice.LatestStable
+		// Switching a Go module off its checkout keeps the require pin unless
+		// --latest also asked for a newer release.
+		if opts.Source == UpdateSourceRemote && candidate.Manager == ManagerGo && (!opts.Latest || version == "") {
+			version = candidate.Current
+		}
+		if version == "" && choice.UpToDate {
+			plansByKey[key] = skippedUpdatePlan(candidate, "already up to date")
+			continue
+		}
+		if version == "" {
 			plansByKey[key] = skippedUpdatePlan(candidate, "no stable version available")
 			continue
 		}
-		requests = append(requests, updateRequest{Candidate: choice.Candidate, Version: choice.LatestStable})
+		requests = append(requests, updateRequest{Candidate: choice.Candidate, Version: version, Source: opts.Source})
 	}
 	requests, failed := raiseGoLatestToRequirements(ctx, requests, opts)
 	for key, plan := range failed {

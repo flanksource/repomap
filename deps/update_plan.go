@@ -19,11 +19,19 @@ func (p UpdatePlan) Pretty() api.Text {
 	if p.ResolvedRef != "" {
 		t = t.Space().Append("pin "+p.ResolvedRef, "font-mono text-muted")
 	}
+	if p.Local != "" {
+		t = t.Space().Append("local "+p.Local, "font-mono text-yellow-600")
+	}
+	if p.SwitchTo != "" {
+		t = t.Space().Append("→ "+p.SwitchTo, "font-mono text-cyan-600")
+	}
 	switch {
 	case p.Error != "":
 		t = t.Space().Append("failed: "+p.Error, "text-red-600")
 	case p.Skipped != "":
 		t = t.Space().Append("skipped: "+p.Skipped, "text-muted")
+	case p.Checked && p.SwitchTo != "":
+		t = t.Space().Append("switch available", "text-green-600")
 	case p.Checked:
 		t = t.Space().Append("update available", "text-green-600")
 	case p.DryRun:
@@ -59,6 +67,7 @@ func (UpdatePlan) Columns() []api.ColumnDef {
 		api.Column("package_name").Label("Package").Build(),
 		api.Column("file").Label("File").Build(),
 		api.Column("scope").Label("Scope").Build(),
+		api.Column("local").Label("Local").Build(),
 		api.Column("security").Label("Security").Build(),
 		api.Column("advisories").Hidden().Build(),
 		api.Column("image_security").Hidden().Build(),
@@ -90,6 +99,10 @@ func (p UpdatePlan) Row() map[string]any {
 		"file":           clicky.Text(p.File, "font-mono"),
 		"scope":          clicky.Text(p.Scope, "text-muted"),
 		"change":         updateChangeText(p.OldVersion, p.NewVersion),
+		"local":          clicky.Text(p.Local, "font-mono text-yellow-600"),
+	}
+	if p.SwitchTo != "" {
+		row["change"] = row["change"].(api.Text).Append(" → "+p.SwitchTo, "font-mono text-cyan-600")
 	}
 	if p.ImageSecurity != nil {
 		row["security"] = imageSecuritySummary(p.ImageSecurity)
@@ -102,6 +115,8 @@ func (p UpdatePlan) Row() map[string]any {
 		row["status"] = clicky.Text("failed: "+p.Error, "text-red-600")
 	case p.Skipped != "":
 		row["status"] = clicky.Text(p.Skipped, "text-muted")
+	case p.Checked && p.SwitchTo != "":
+		row["status"] = clicky.Text("switch available", "text-green-600")
 	case p.Checked:
 		row["status"] = clicky.Text("update available", "text-green-600")
 	case p.DryRun:
@@ -162,6 +177,7 @@ func planFromCandidate(candidate UpdateCandidate) UpdatePlan {
 		File:          candidate.File,
 		Scope:         candidate.Scope,
 		OldVersion:    candidate.Current,
+		Local:         candidate.localLabel(),
 	}
 	if candidate.catalog != nil {
 		plan.SourceFile = cwdRelativePath(candidate.catalog.Workspace.File)
@@ -186,6 +202,11 @@ func skippedUpdatePlan(candidate UpdateCandidate, reason string) UpdatePlan {
 
 func checkUpdatePlan(choice UpdateChoice) UpdatePlan {
 	plan := planFromCandidate(choice.Candidate)
+	// Local rows are listed even with nothing newer to offer.
+	if choice.UpToDate {
+		plan.Skipped = "already up to date"
+		return plan
+	}
 	plan.NewVersion = checkUpdateVersion(choice)
 	plan.ResolvedRef = choice.ResolvedRef
 	plan.Checked = true

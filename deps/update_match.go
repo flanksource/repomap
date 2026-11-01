@@ -106,7 +106,36 @@ func (c UpdateCandidate) matchValues() []string {
 		fmt.Sprintf("%s:%s@%s", c.Manager, c.Name, c.Current),
 		c.Scope,
 		c.Current,
+		"source:" + string(c.source()),
 	}
+}
+
+// source is where the dependency resolves today; an env override counts as
+// local because the declared version is not what runs.
+func (c UpdateCandidate) source() UpdateSource {
+	if c.local != nil || c.override != nil {
+		return UpdateSourceLocal
+	}
+	return UpdateSourceRemote
+}
+
+// localLabel describes where the dependency resolves locally, or "".
+func (c UpdateCandidate) localLabel() string {
+	switch {
+	case c.local != nil:
+		return c.local.label()
+	case c.override != nil:
+		return c.override.label()
+	default:
+		return ""
+	}
+}
+
+// localNeedsSourceSwitch reports whether the only update a dependency admits is
+// a switch to its published release: a linked package has no version pin of
+// its own, unlike a Go require shadowed by go.work or a replace.
+func (c UpdateCandidate) localNeedsSourceSwitch() bool {
+	return c.local != nil && c.Manager != ManagerGo
 }
 
 func (c UpdateCandidate) packageName() string {

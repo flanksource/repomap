@@ -20,6 +20,9 @@ import (
 type updateRequest struct {
 	Candidate UpdateCandidate
 	Version   string
+	Source    UpdateSource
+	// localTarget is the checkout a Source=local request points at.
+	localTarget *localSource
 }
 
 // updateBatch is a set of requests one command can satisfy: package-manager
@@ -34,6 +37,8 @@ type updateBatch struct {
 	Indexes      []int
 	workspace    *pnpm.Workspace
 	npmWorkspace *npm.Workspace
+	// goSource batches hold one Go module's source switch.
+	goSource bool
 }
 
 // applyUpdateRequests applies every request and returns the resulting plans
@@ -44,6 +49,7 @@ func applyUpdateRequests(ctx context.Context, requests []updateRequest, opts Upd
 	for i, request := range requests {
 		plans[i] = planFromCandidate(request.Candidate)
 		plans[i].NewVersion = request.Version
+		plans[i].SwitchTo = request.switchTo()
 	}
 	for _, lane := range groupUpdateBatchesIntoLanes(groupUpdateRequestsIntoBatches(requests)) {
 		var group []updateRequest
@@ -64,6 +70,7 @@ func applyUpdateRequests(ctx context.Context, requests []updateRequest, opts Upd
 	runUpdateLanes(ctx, groupUpdateBatchesIntoLanes(groupUpdateRequestsIntoBatches(requests)), requests, plans, opts)
 	refreshUpdateWorkspaces(ctx, requests, plans, opts)
 	verifyGitPins(ctx, requests, plans, opts)
+	verifySourceSwitches(requests, plans, opts)
 	verifySecurityUpdates(ctx, requests, plans, opts)
 	finishUpdateStages(ctx, plans, stages)
 
@@ -96,14 +103,16 @@ func groupUpdateRequestsIntoBatches(requests []updateRequest) []updateBatch {
 	for i, request := range requests {
 		candidate := request.Candidate
 		key := updateBatchKey(request)
+		paths := append(workspaceFiles(candidate), sourceSwitchWritePaths(request)...)
 		if j, ok := indexByKey[key]; ok {
 			batches[j].Indexes = append(batches[j].Indexes, i)
-			batches[j].paths = append(batches[j].paths, workspaceFiles(candidate)...)
+			batches[j].paths = append(batches[j].paths, paths...)
 			continue
 		}
 		indexByKey[key] = len(batches)
 		batches = append(batches, updateBatch{
-			paths:        workspaceFiles(candidate),
+			paths:        paths,
+			goSource:     candidate.Manager == ManagerGo && request.switchesSource(),
 			Manager:      candidate.Manager,
 			Dir:          candidate.Dir,
 			File:         candidate.File,
@@ -271,6 +280,9 @@ func updateBatchKey(request updateRequest) string {
 	if candidate.Manager == ManagerImage || candidate.Manager == ManagerHelm {
 		return "single\x00" + candidate.key()
 	}
+	if candidate.Manager == ManagerGo && request.switchesSource() {
+		return "gosource\x00" + candidate.key()
+	}
 	return strings.Join([]string{string(candidate.Manager), candidate.Dir, candidate.Scope}, "\x00")
 }
 
@@ -292,6 +304,12 @@ func applyUpdateBatch(ctx context.Context, batch updateBatch, requests []updateR
 		}
 		return
 	}
+	if batch.goSource {
+		for _, i := range batch.Indexes {
+			applyGoSourceSwitch(ctx, requests[i], &plans[i], opts)
+		}
+		return
+	}
 
 	// Requests that need no command, or whose manager rejects them, never enter
 	// the batch.
@@ -299,7 +317,8 @@ func applyUpdateBatch(ctx context.Context, batch updateBatch, requests []updateR
 	for _, i := range batch.Indexes {
 		plans[i] = planFromCandidate(requests[i].Candidate)
 		plans[i].NewVersion = requests[i].Version
-		if selectedVersionIsCurrent(requests[i].Candidate.Current, requests[i].Version) {
+		plans[i].SwitchTo = requests[i].switchTo()
+		if requestIsNoop(requests[i]) {
 			plans[i].Skipped = "already at selected version"
 			continue
 		}
@@ -330,7 +349,7 @@ func applyUpdateBatch(ctx context.Context, batch updateBatch, requests []updateR
 	})
 	targets := make([]string, 0, len(runnable))
 	for _, i := range runnable {
-		targets = append(targets, updateTargetSpec(requests[i].Candidate, requests[i].Version))
+		targets = append(targets, requestTargetSpec(requests[i]))
 	}
 
 	cmd, err := updateBatchCommand(batch.Manager, batch.Dir, batch.Scope, targets)
