@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,7 +11,10 @@ import (
 	"strings"
 )
 
+var ErrNoDependencies = errors.New("no supported dependency manifests or candidates")
+
 var ignoredDirs = map[string]bool{
+	".tmp":         true,
 	".git":         true,
 	".gradle":      true,
 	"build":        true,
@@ -72,9 +76,9 @@ func discover(root string, managers []Manager, useGit bool) ([]Project, []Warnin
 	var projects []Project
 	var warnings []Warning
 	for dir, files := range byDir {
-		if path := files["go.work"]; path != "" {
+		if path := files["go.mod"]; path != "" {
 			projects = append(projects, Project{Manager: ManagerGo, Dir: dir, File: path, Name: filepath.Base(dir)})
-		} else if path := files["go.mod"]; path != "" {
+		} else if path := files["go.work"]; path != "" {
 			projects = append(projects, Project{Manager: ManagerGo, Dir: dir, File: path, Name: filepath.Base(dir)})
 		}
 		if path := files["pom.xml"]; path != "" {
@@ -128,7 +132,7 @@ func discover(root string, managers []Manager, useGit bool) ([]Project, []Warnin
 		return projects[i].File < projects[j].File
 	})
 	if len(projects) == 0 {
-		return nil, warnings, fmt.Errorf("no supported dependency manifests found under %s", absRoot)
+		return nil, warnings, fmt.Errorf("%w found under %s", ErrNoDependencies, absRoot)
 	}
 	return projects, warnings, nil
 }
@@ -190,6 +194,9 @@ func walkManifestFiles(root string) ([]string, error) {
 
 func managerForManifest(path string) Manager {
 	name := filepath.Base(path)
+	if isDockerfileName(name) {
+		return ManagerImage
+	}
 	if name == "action.yml" || name == "action.yaml" || (filepath.Base(filepath.Dir(path)) == "workflows" && filepath.Base(filepath.Dir(filepath.Dir(path))) == ".github" && (strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml"))) {
 		return ManagerActions
 	}

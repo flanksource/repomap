@@ -9,6 +9,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/flanksource/repomap/deps/internal/gitspec"
+	"github.com/flanksource/repomap/deps/internal/nodespec"
 	"github.com/flanksource/repomap/imageupdate"
 	"gopkg.in/yaml.v3"
 )
@@ -117,7 +118,11 @@ func (w *Workspace) Resolve(name, spec string) (*Reference, error) {
 		return nil, fmt.Errorf("%s: invalid %s Git source for %s: %w", w.File, spec, name, err)
 	}
 	if !isGit {
-		if _, err := semver.NewConstraint(current); err != nil {
+		parsed, err := nodespec.Parse(name, current)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := semver.NewConstraint(parsed.Version); err != nil && !nodespec.IsTag(parsed.Version) {
 			return nil, fmt.Errorf("%s: invalid %s version for %s: %w", w.File, spec, name, err)
 		}
 	}
@@ -170,14 +175,18 @@ func (r *Reference) Apply(version string, dryRun bool) error {
 	if _, err := semver.NewVersion(version); err != nil {
 		return err
 	}
-	current := r.Current
+	spec, err := nodespec.Parse(r.Name, r.Current)
+	if err != nil {
+		return err
+	}
+	current := spec.Version
 	prefix := ""
 	if strings.HasPrefix(current, "^") || strings.HasPrefix(current, "~") {
 		prefix, current = current[:1], current[1:]
 	}
-	if _, err := semver.NewVersion(current); err != nil {
+	if _, err := semver.NewVersion(current); err != nil && !nodespec.IsTag(current) {
 		return fmt.Errorf("%s: cannot preserve complex catalog range %q", r.Workspace.File, r.Current)
 	}
-	_, err = imageupdate.ApplyEdit(r.Workspace.File, imageupdate.UpdateTarget{File: r.Workspace.File, FieldLine: r.Line}, prefix+version, dryRun)
+	_, err = imageupdate.ApplyEdit(r.Workspace.File, imageupdate.UpdateTarget{File: r.Workspace.File, FieldLine: r.Line}, spec.Pin(prefix+version), dryRun)
 	return err
 }

@@ -3,15 +3,20 @@ package deps
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/flanksource/commons/collections"
 	"github.com/flanksource/repomap"
 	"github.com/flanksource/repomap/deps/internal/actions"
+	"github.com/flanksource/repomap/deps/internal/nodespec"
+	"github.com/flanksource/repomap/deps/internal/npm"
 	"github.com/flanksource/repomap/deps/internal/pnpm"
+	"github.com/flanksource/repomap/deps/security"
 	"github.com/flanksource/repomap/imageupdate"
 	"golang.org/x/mod/modfile"
 )
@@ -51,8 +56,14 @@ type ImageVersionResolver interface {
 var newDefaultImageResolver = func() ImageVersionResolver { return imageupdate.NewResolver() }
 
 type UpdateOptions struct {
-	Managers []Manager
-	Filters  []string
+	ImageScanner       security.ImageScanner
+	Recursive          bool
+	Security           bool
+	Repository         string
+	AlertSource        security.Source
+	securityCandidates []UpdateCandidate
+	Managers           []Manager
+	Filters            []string
 
 	// Resource filters for image/helm targets (ignored by package managers).
 	Kind      []string
@@ -81,25 +92,35 @@ type UpdateOptions struct {
 // resource metadata and image/chart name patterns. It has no effect on package
 // managers, whose candidates come from manifest/lockfile parsing.
 type DiscoverFilter struct {
-	Matcher       repomap.ResourceMatcher
-	ImagePatterns []string
-	ChartPatterns []string
+	Recursive       bool
+	IncludeIndirect bool
+	Matcher         repomap.ResourceMatcher
+	ImagePatterns   []string
+	ChartPatterns   []string
 }
 
 type UpdateCandidate struct {
-	Manager    Manager                   `json:"manager"`
-	Name       string                    `json:"name"`
-	Current    string                    `json:"current"`
-	Scope      string                    `json:"scope,omitempty"`
-	File       string                    `json:"file"`
-	Dir        string                    `json:"dir"`
-	Target     *imageupdate.UpdateTarget `json:"-"`
-	action     *actions.Reference
-	actionSkip string
-	workspace  *pnpm.Workspace
-	catalog    *pnpm.Reference
-	git        *nodeGitSpec
-	consumers  []string
+	discoveryError string
+	PackageName    string                    `json:"package_name,omitempty"`
+	ImageSecurity  *security.ImageChange     `json:"image_security,omitempty"`
+	Indirect       bool                      `json:"indirect,omitempty"`
+	ImportChains   [][]string                `json:"import_chains,omitempty"`
+	Security       []security.Alert          `json:"security,omitempty"`
+	Manager        Manager                   `json:"manager"`
+	Name           string                    `json:"name"`
+	Current        string                    `json:"current"`
+	Scope          string                    `json:"scope,omitempty"`
+	File           string                    `json:"file"`
+	Dir            string                    `json:"dir"`
+	Target         *imageupdate.UpdateTarget `json:"-"`
+	action         *actions.Reference
+	actionSkip     string
+	workspace      *pnpm.Workspace
+	npmWorkspace   *npm.Workspace
+	alias          *nodespec.Spec
+	catalog        *pnpm.Reference
+	git            *nodeGitSpec
+	consumers      []string
 }
 
 type UpdateChoice struct {
@@ -128,27 +149,34 @@ type UpdateVersionPrompt struct {
 }
 
 type UpdatePlan struct {
-	Manager      Manager  `json:"manager"`
-	Name         string   `json:"name"`
-	File         string   `json:"file"`
-	Scope        string   `json:"scope,omitempty"`
-	OldVersion   string   `json:"old_version"`
-	NewVersion   string   `json:"new_version,omitempty"`
-	ResolvedRef  string   `json:"resolved_ref,omitempty"`
-	Command      []string `json:"command,omitempty"`
-	Written      bool     `json:"written"`
-	DryRun       bool     `json:"dry_run"`
-	Checked      bool     `json:"checked,omitempty"`
-	Skipped      string   `json:"skipped,omitempty"`
-	Staged       []string `json:"staged,omitempty"`
-	StageError   string   `json:"stage_error,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	ChangedFiles []string `json:"changed_files,omitempty"`
-	SourceFile   string   `json:"source_file,omitempty"`
-	Consumers    []string `json:"consumers,omitempty"`
+	PackageName   string                `json:"package_name,omitempty"`
+	ImageSecurity *security.ImageChange `json:"image_security,omitempty"`
+	ImportChains  [][]string            `json:"import_chains,omitempty"`
+	Security      []security.Alert      `json:"security,omitempty"`
+	Manager       Manager               `json:"manager"`
+	Name          string                `json:"name"`
+	File          string                `json:"file"`
+	Scope         string                `json:"scope,omitempty"`
+	OldVersion    string                `json:"old_version"`
+	NewVersion    string                `json:"new_version,omitempty"`
+	ResolvedRef   string                `json:"resolved_ref,omitempty"`
+	Command       []string              `json:"command,omitempty"`
+	Written       bool                  `json:"written"`
+	DryRun        bool                  `json:"dry_run"`
+	Checked       bool                  `json:"checked,omitempty"`
+	Skipped       string                `json:"skipped,omitempty"`
+	Staged        []string              `json:"staged,omitempty"`
+	StageError    string                `json:"stage_error,omitempty"`
+	Error         string                `json:"error,omitempty"`
+	ChangedFiles  []string              `json:"changed_files,omitempty"`
+	SourceFile    string                `json:"source_file,omitempty"`
+	Consumers     []string              `json:"consumers,omitempty"`
 }
 
 func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if path == "" {
 		path = "."
 	}
@@ -157,6 +185,12 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	}
 	if opts.Interactive && (opts.Latest || opts.Check || opts.Version != "") {
 		return nil, fmt.Errorf("--interactive cannot be combined with --latest, --stable, -y, --check, or --version")
+	}
+	if opts.Security {
+		return updateSecurity(ctx, path, opts)
+	}
+	if opts.Repository != "" {
+		return nil, fmt.Errorf("--repo requires --security")
 	}
 	managers, err := updateManagers(opts.Managers)
 	if err != nil {
@@ -175,13 +209,20 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	}
 
 	filter := DiscoverFilter{
+		Recursive:     opts.Recursive,
 		Matcher:       repomap.NewResourceMatcher(opts.Kind, opts.Namespace, opts.Name, opts.Selector),
 		ImagePatterns: splitUpdatePatterns(opts.Image),
 		ChartPatterns: splitUpdatePatterns(opts.Chart),
 	}
-	candidates, err := DiscoverUpdateCandidates(path, managers, filter)
+	candidates := opts.securityCandidates
+	if candidates == nil {
+		candidates, err = DiscoverUpdateCandidates(path, managers, filter)
+	}
 	if err != nil {
-		return nil, err
+		var partial *UpdateError
+		if !errors.As(err, &partial) {
+			return nil, err
+		}
 	}
 	candidates = filterUpdateCandidates(candidates, patterns)
 	if len(candidates) == 0 {
@@ -204,18 +245,10 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	// --version applies an explicit version to every matched dependency without
 	// listing available versions (it only validates image/helm availability).
 	if opts.Version != "" {
-		for _, candidate := range candidates {
-			if candidate.git != nil {
-				return nil, fmt.Errorf("%s is Git sourced; use the interactive v picker to select a commit", candidate.Name)
-			}
-		}
 		return finishUpdate(applyExplicitVersionUpdates(ctx, candidates, opts))
 	}
 
 	choices, plansByKey := resolveUpdateChoices(ctx, candidates, opts)
-	if plans, err := finishUpdate(orderedUpdatePlans(candidates, plansByKey)); err != nil {
-		return plans, err
-	}
 
 	// --latest resolves each candidate to its highest stable version.
 	if opts.Latest {
@@ -305,30 +338,46 @@ func DiscoverUpdateCandidates(path string, managers []Manager, filter DiscoverFi
 		return nil, err
 	}
 	var out []UpdateCandidate
+	var reports []UpdatePlan
+	record := func(project Project, err error) {
+		c := UpdateCandidate{Manager: project.Manager, File: project.File, Dir: project.Dir, Name: filepath.Base(project.File), Scope: "discovery", discoveryError: err.Error()}
+		out = append(out, c)
+	}
 	var packageErr error
 	if packageManagers := packageUpdateManagers(managers); len(packageManagers) > 0 {
-		projects, err := discoverUpdateProjects(absPath, packageManagers)
+		projects, err := discoverUpdateProjects(absPath, packageManagers, filter.Recursive)
 		if err != nil {
 			packageErr = err
-		} else {
+			if !errors.Is(err, ErrNoDependencies) {
+				manager := packageManagers[0]
+				if len(projects) > 0 && filter.Recursive {
+					manager = ManagerGo
+				}
+				record(Project{Manager: manager, File: absPath, Dir: absPath}, err)
+			}
+		}
+		{
 			for _, project := range projects {
 				switch project.Manager {
 				case ManagerGo:
-					candidates, err := discoverGoUpdateCandidates(project)
+					candidates, err := discoverGoUpdateCandidates(project, filter.IncludeIndirect)
 					if err != nil {
-						return nil, err
+						record(project, err)
+						continue
 					}
 					out = append(out, candidates...)
 				case ManagerNPM, ManagerPNPM:
 					candidates, err := discoverPackageJSONUpdateCandidates(project)
 					if err != nil {
-						return nil, err
+						record(project, err)
+						continue
 					}
 					out = append(out, candidates...)
 				case ManagerActions:
 					candidates, err := discoverActionsUpdateCandidates(project)
 					if err != nil {
-						return nil, err
+						record(project, err)
+						continue
 					}
 					out = append(out, candidates...)
 				}
@@ -336,13 +385,25 @@ func DiscoverUpdateCandidates(path string, managers []Manager, filter DiscoverFi
 		}
 	}
 	if imageManagers := imageUpdateManagers(managers); len(imageManagers) > 0 {
+		if managerSet(imageManagers)[ManagerImage] && filter.Matcher.IsEmpty() {
+			bases, err := discoverDockerfileCandidates(absPath)
+			if err != nil {
+				record(Project{Manager: ManagerImage, File: absPath, Dir: absPath}, err)
+			}
+			for _, base := range bases {
+				matched, _ := collections.MatchItem(base.Name, filter.ImagePatterns...)
+				if len(filter.ImagePatterns) == 0 || matched {
+					out = append(out, base)
+				}
+			}
+		}
 		candidates, err := discoverImageUpdateCandidates(absPath, imageManagers, filter)
 		if err != nil {
 			if !defaultManagers || len(out) == 0 {
 				if packageErr != nil && defaultManagers {
-					return nil, packageErr
+					packageErr = nil
 				}
-				return nil, err
+				record(Project{Manager: imageManagers[0], File: absPath, Dir: absPath}, err)
 			}
 		} else {
 			out = append(out, candidates...)
@@ -352,13 +413,19 @@ func DiscoverUpdateCandidates(path string, managers []Manager, filter DiscoverFi
 		return nil, packageErr
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no supported dependency manifests or image/chart targets found under %s", absPath)
+		return nil, fmt.Errorf("%w or image/chart targets found under %s", ErrNoDependencies, absPath)
 	}
 	relativizeUpdateCandidateFiles(out)
+	for _, c := range out {
+		if c.discoveryError != "" {
+			reports = append(reports, failedUpdatePlan(c, c.discoveryError))
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].less(out[j])
 	})
-	return out, nil
+	_, failure := finishUpdate(reports)
+	return out, failure
 }
 
 func relativizeUpdateCandidateFiles(candidates []UpdateCandidate) {
@@ -389,7 +456,7 @@ func cwdRelativePath(path string) string {
 	return filepath.ToSlash(rel)
 }
 
-func discoverGoUpdateCandidates(project Project) ([]UpdateCandidate, error) {
+func discoverGoUpdateCandidates(project Project, includeIndirect bool) ([]UpdateCandidate, error) {
 	data, err := os.ReadFile(filepath.Join(project.Dir, "go.mod"))
 	if err != nil {
 		return nil, err
@@ -400,19 +467,20 @@ func discoverGoUpdateCandidates(project Project) ([]UpdateCandidate, error) {
 	}
 	var out []UpdateCandidate
 	for _, req := range file.Require {
-		if req.Indirect {
+		if req.Indirect && !includeIndirect {
 			continue
 		}
 		if rep := goReplaceFor(file, req.Mod.Path, req.Mod.Version); rep != nil && isLocalRef(rep.New.Path) {
 			continue
 		}
 		out = append(out, UpdateCandidate{
-			Manager: ManagerGo,
-			Name:    req.Mod.Path,
-			Current: req.Mod.Version,
-			Scope:   "require",
-			File:    filepath.Join(project.Dir, "go.mod"),
-			Dir:     project.Dir,
+			Indirect: req.Indirect,
+			Manager:  ManagerGo,
+			Name:     req.Mod.Path,
+			Current:  req.Mod.Version,
+			Scope:    "require",
+			File:     filepath.Join(project.Dir, "go.mod"),
+			Dir:      project.Dir,
 		})
 	}
 	return out, nil
@@ -432,6 +500,13 @@ func discoverPackageJSONUpdateCandidates(project Project) ([]UpdateCandidate, er
 		return nil, err
 	}
 	var workspace *pnpm.Workspace
+	var npmWorkspace *npm.Workspace
+	if project.Manager == ManagerNPM {
+		npmWorkspace, err = npm.Find(project.Dir)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if project.Manager == ManagerPNPM {
 		workspace, err = pnpm.Find(project.Dir)
 		if err != nil {
@@ -460,13 +535,14 @@ func discoverPackageJSONUpdateCandidates(project Project) ([]UpdateCandidate, er
 				continue
 			}
 			candidate := UpdateCandidate{
-				Manager:   project.Manager,
-				Name:      name,
-				Current:   current,
-				Scope:     section.scope,
-				File:      path,
-				Dir:       project.Dir,
-				workspace: workspace,
+				npmWorkspace: npmWorkspace,
+				Manager:      project.Manager,
+				Name:         name,
+				Current:      current,
+				Scope:        section.scope,
+				File:         path,
+				Dir:          project.Dir,
+				workspace:    workspace,
 			}
 			if strings.HasPrefix(current, "catalog:") {
 				if workspace == nil {
@@ -482,12 +558,30 @@ func discoverPackageJSONUpdateCandidates(project Project) ([]UpdateCandidate, er
 					return nil, err
 				}
 			}
+			spec, err := nodespec.Parse(name, candidate.Current)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			if spec.Alias {
+				candidate.PackageName = spec.PackageName
+				candidate.Current = spec.Version
+				candidate.alias = &spec
+			}
 			gitSpec, isGit, err := parseNodeGitSpec(candidate.Current)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %s: %w", path, name, err)
 			}
 			if isGit {
 				candidate.git = &gitSpec
+			}
+			if npmWorkspace != nil && candidate.alias == nil && candidate.git == nil {
+				local, err := npmWorkspace.LocalDependency(name, candidate.Current)
+				if err != nil {
+					return nil, err
+				}
+				if local {
+					continue
+				}
 			}
 			out = append(out, candidate)
 		}

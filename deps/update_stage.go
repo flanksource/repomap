@@ -2,11 +2,7 @@ package deps
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/flanksource/repomap/deps/internal/gitstage"
 )
@@ -16,44 +12,56 @@ type updateStage struct {
 	indexes []int
 }
 
-func beginUpdateStages(ctx context.Context, requests []updateRequest, opts UpdateOptions) ([]updateStage, error) {
+func beginUpdateStages(ctx context.Context, requests []updateRequest, plans []UpdatePlan, opts UpdateOptions) []updateStage {
 	if opts.DryRun {
-		return nil, nil
-	}
-	groups := map[string][]int{}
-	paths := map[string][]string{}
-	for i, request := range requests {
-		if selectedVersionIsCurrent(request.Candidate.Current, request.Version) {
-			continue
-		}
-		result, err := (ExecRunner{}).Run(ctx, Command{Dir: request.Candidate.Dir, Name: "git", Args: []string{"rev-parse", "--show-toplevel"}})
-		if err != nil {
-			return nil, fmt.Errorf("snapshot %s: %w: %s", request.Candidate.File, err, result.Stderr)
-		}
-		root := strings.TrimSpace(result.Stdout)
-		groups[root] = append(groups[root], i)
-		paths[root] = append(paths[root], workspaceFiles(request.Candidate)...)
+		return nil
 	}
 	var stages []updateStage
-	roots := make([]string, 0, len(groups))
-	for root := range groups {
-		roots = append(roots, root)
-	}
-	sort.Strings(roots)
-	for _, root := range roots {
-		session, err := gitstage.Begin(ctx, root, paths[root])
-		if err != nil {
-			for _, stage := range stages {
-				err = errors.Join(err, stage.session.Close())
+	for _, lane := range groupUpdateBatchesIntoLanes(groupUpdateRequestsIntoBatches(requests)) {
+		var indexes []int
+		var paths []string
+		for _, batch := range lane.Batches {
+			for _, i := range batch.Indexes {
+				if selectedVersionIsCurrent(requests[i].Candidate.Current, requests[i].Version) {
+					continue
+				}
+				indexes = append(indexes, i)
+				paths = append(paths, workspaceFiles(requests[i].Candidate)...)
 			}
-			return nil, err
 		}
-		stages = append(stages, updateStage{session: session, indexes: groups[root]})
+		if len(indexes) == 0 {
+			continue
+		}
+		blocked := false
+		for _, i := range indexes {
+			blocked = blocked || plans[i].Error != ""
+		}
+		if blocked {
+			continue
+		}
+		session, err := gitstage.Begin(ctx, requests[indexes[0]].Candidate.Dir, paths)
+		if err != nil {
+			for _, i := range indexes {
+				plans[i].Error = err.Error()
+			}
+			continue
+		}
+		stages = append(stages, updateStage{session: session, indexes: indexes})
 	}
-	return stages, nil
+	return stages
 }
 
 func finishUpdateStages(ctx context.Context, plans []UpdatePlan, stages []updateStage) {
+	byRoot := map[string][]updateStage{}
+	defer func() {
+		for _, stage := range stages {
+			if err := stage.session.Close(); err != nil {
+				for _, i := range stage.indexes {
+					plans[i].StageError = err.Error()
+				}
+			}
+		}
+	}()
 	for _, stage := range stages {
 		changed, err := stage.session.Changed()
 		failed := err != nil
@@ -62,20 +70,32 @@ func finishUpdateStages(ctx context.Context, plans []UpdatePlan, stages []update
 				failed = true
 			}
 		}
-		var staged []string
 		if !failed {
-			staged, err = stage.session.Stage(ctx)
+			byRoot[stage.session.Root] = append(byRoot[stage.session.Root], stage)
 		}
-		err = errors.Join(err, stage.session.Close())
 		for _, i := range stage.indexes {
 			for _, path := range changed {
 				plans[i].ChangedFiles = append(plans[i].ChangedFiles, cwdRelativePath(filepath.Join(stage.session.Root, path)))
 			}
-			for _, path := range staged {
-				plans[i].Staged = append(plans[i].Staged, cwdRelativePath(filepath.Join(stage.session.Root, path)))
-			}
 			if err != nil {
 				plans[i].StageError = err.Error()
+			}
+		}
+	}
+	for _, group := range byRoot {
+		var sessions []*gitstage.Session
+		for _, stage := range group {
+			sessions = append(sessions, stage.session)
+		}
+		results := gitstage.Publish(ctx, sessions)
+		for j, result := range results {
+			for _, i := range group[j].indexes {
+				for _, path := range result.Paths {
+					plans[i].Staged = append(plans[i].Staged, cwdRelativePath(filepath.Join(group[j].session.Root, path)))
+				}
+				if result.Error != nil {
+					plans[i].StageError = result.Error.Error()
+				}
 			}
 		}
 	}

@@ -40,6 +40,15 @@ func (p UpdatePlan) Pretty() api.Text {
 	if p.SourceFile != "" {
 		t = t.Space().Append("catalog: "+p.SourceFile, "text-muted")
 	}
+	if len(p.Security) > 0 {
+		t = t.Space().Append(securitySummary(p.Security), "text-yellow-600")
+	}
+	if p.ImageSecurity != nil {
+		t = t.Space().Append(imageSecuritySummary(p.ImageSecurity), "text-yellow-600")
+	}
+	if len(p.ImportChains) > 0 {
+		t = t.NewLine().Append(importChainText(p.ImportChains), "text-muted")
+	}
 	return t
 }
 
@@ -47,8 +56,14 @@ func (UpdatePlan) Columns() []api.ColumnDef {
 	return []api.ColumnDef{
 		api.Column("manager").Label("Manager").Build(),
 		api.Column("dependency").Label("Dependency").Build(),
+		api.Column("package_name").Label("Package").Build(),
 		api.Column("file").Label("File").Build(),
 		api.Column("scope").Label("Scope").Build(),
+		api.Column("security").Label("Security").Build(),
+		api.Column("advisories").Hidden().Build(),
+		api.Column("image_security").Hidden().Build(),
+		api.Column("import_chain").Label("Import chain").Build(),
+		api.Column("import_chains").Hidden().Build(),
 		api.Column("change").Label("Change").Build(),
 		api.Column("status").Label("Status").Build(),
 		api.Column("source_file").Label("Catalog").Build(),
@@ -64,11 +79,20 @@ func (UpdatePlan) Columns() []api.ColumnDef {
 
 func (p UpdatePlan) Row() map[string]any {
 	row := map[string]any{
-		"manager":    clicky.Text(string(p.Manager), managerStyle(p.Manager)),
-		"dependency": clicky.Text(p.Name, "font-bold text-cyan-600"),
-		"file":       clicky.Text(p.File, "font-mono"),
-		"scope":      clicky.Text(p.Scope, "text-muted"),
-		"change":     updateChangeText(p.OldVersion, p.NewVersion),
+		"package_name":   p.PackageName,
+		"image_security": p.ImageSecurity,
+		"import_chain":   importChainText(p.ImportChains),
+		"import_chains":  p.ImportChains,
+		"advisories":     p.Security,
+		"security":       securitySummary(p.Security),
+		"manager":        clicky.Text(string(p.Manager), managerStyle(p.Manager)),
+		"dependency":     clicky.Text(p.Name, "font-bold text-cyan-600"),
+		"file":           clicky.Text(p.File, "font-mono"),
+		"scope":          clicky.Text(p.Scope, "text-muted"),
+		"change":         updateChangeText(p.OldVersion, p.NewVersion),
+	}
+	if p.ImageSecurity != nil {
+		row["security"] = imageSecuritySummary(p.ImageSecurity)
 	}
 	if p.ResolvedRef != "" {
 		row["change"] = updateChangeText(p.OldVersion, p.NewVersion).Append(" (pin "+p.ResolvedRef+")", "font-mono text-muted")
@@ -129,11 +153,15 @@ func updateChangeText(oldVersion, newVersion string) api.Text {
 
 func planFromCandidate(candidate UpdateCandidate) UpdatePlan {
 	plan := UpdatePlan{
-		Manager:    candidate.Manager,
-		Name:       candidate.Name,
-		File:       candidate.File,
-		Scope:      candidate.Scope,
-		OldVersion: candidate.Current,
+		PackageName:   candidate.PackageName,
+		ImageSecurity: candidate.ImageSecurity,
+		ImportChains:  candidate.ImportChains,
+		Security:      candidate.Security,
+		Manager:       candidate.Manager,
+		Name:          candidate.Name,
+		File:          candidate.File,
+		Scope:         candidate.Scope,
+		OldVersion:    candidate.Current,
 	}
 	if candidate.catalog != nil {
 		plan.SourceFile = cwdRelativePath(candidate.catalog.Workspace.File)

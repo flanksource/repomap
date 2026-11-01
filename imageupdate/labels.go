@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 )
@@ -36,15 +35,10 @@ func (l *LabelResolver) Labels(ctx context.Context, ref string) (digest string, 
 		return "", nil, fmt.Errorf("parse reference %s:%s: %w", img.GetFullNameWithoutTag(), tagName, err)
 	}
 
-	user, pass, err := l.creds.Resolve(ctx, tag.RegistryStr())
+	auth, err := l.creds.Resolve(ctx, tag.RegistryStr())
 	if err != nil {
 		return "", nil, err
 	}
-	auth := authn.Anonymous
-	if user != "" || pass != "" {
-		auth = authn.FromConfig(authn.AuthConfig{Username: user, Password: pass})
-	}
-
 	remoteImage, err := remote.Image(tag, remote.WithContext(ctx), remote.WithAuth(auth))
 	if err != nil {
 		return "", nil, fmt.Errorf("manifest for %s: %w", tag, err)

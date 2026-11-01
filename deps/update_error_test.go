@@ -28,5 +28,6 @@ var _ = Describe("dependency update errors", func() {
 		Expect(updateErr.Rows[0]["error"].String()).To(Equal(reason))
 		Expect(err.Error()).To(ContainSubstring("[1]"))
 		Expect(err.Error()).To(ContainSubstring("[2]"))
+		Expect(err.Error()).To(ContainSubstring("2 dependencies"))
 	})
 })

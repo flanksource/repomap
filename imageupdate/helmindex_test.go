@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/google/go-containerregistry/pkg/authn"
 )
 
 func indexServer(t *testing.T) *httptest.Server {
@@ -53,8 +55,8 @@ func TestHTTPHelmIndexClient_ChartNotFound(t *testing.T) {
 
 type fakeCreds struct{ user, pass string }
 
-func (f fakeCreds) Resolve(ctx context.Context, host string) (string, string, error) {
-	return f.user, f.pass, nil
+func (f fakeCreds) Resolve(ctx context.Context, host string) (authn.Authenticator, error) {
+	return authn.FromConfig(authn.AuthConfig{Username: f.user, Password: f.pass}), nil
 }
 
 func TestHTTPHelmIndexClient_SendsBasicAuthWhenCredsPresent(t *testing.T) {
