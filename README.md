@@ -146,6 +146,25 @@ repomap deps update 'github.com/flanksource/clicky' ./service
 
 The SHA picker lists remote branches and the 30 newest advertised GitHub pull request or GitLab merge request heads by tip commit date, then shows up to 30 recent commits from the selected ref. It pins the full commit SHA. Go writes the toolchain's canonical module version for that commit; npm and pnpm retain the declared Git source with `#<sha>`. pnpm catalog references and comments remain intact. `--check` and `--latest` skip Git sourced npm/pnpm dependencies with a reason, and `--version` rejects them so a registry version cannot replace a Git source.
 
+#### Local checkouts
+
+Dependencies resolved from a local checkout are listed with a `Local` column instead of being dropped: npm/pnpm `link:`, `file:`, `portal:` and path specs, Go modules provided by a `go.work` `use` entry, and local `replace` directives in `go.work` or `go.mod`. A link whose target is missing or holds a different package fails that dependency. Packages a tool swaps through the environment are reported too (today `@flanksource/facet` under `FACET_PACKAGE_PATH`); repomap cannot change your environment, so unset the variable to use the published release.
+
+```bash
+# List linked dependencies with their latest release
+repomap deps update --filter 'source:local' --check
+
+# Switch linked packages to their latest release and drop go.work use/replace,
+# keeping each Go require pin (add --latest to also bump it, or --version)
+repomap deps update '*flanksource*' --source remote --dry-run
+
+# Point published dependencies at checkouts under $(go env GOPATH)/src
+repomap deps update 'github.com/flanksource/*' --source local --check
+repomap deps update '@flanksource/clicky-ui' --source local --local-root ~/code
+```
+
+`--source local` finds a Go module at `<root>/<module path>` (dropping a `/vN` suffix when needed) and an npm package from its registry `repository` URL and `directory`, verifying the module path or package name. With a `go.work` present it adds a `use` entry in the style of the file's existing entries, otherwise a `go.mod` replace; npm writes `file:` and pnpm `link:`. In the picker, `o` toggles a row between local and remote. A linked package is never switched by `--latest`, `--version`, `-y` or `ctrl+a` alone. Every switch is re-read after it runs and fails if the dependency still resolves from the old source. `go.work` edits are reported but never staged.
+
 The `actions` manager scans `.github/workflows/*.yml|yaml` and composite `action.yml|yaml` files. It finds external step actions and reusable workflow jobs. Local actions, Docker actions, branch refs, and references without a version are reported as skipped. `--latest` selects the highest stable full release tag, such as `v5.0.1`; `--version` accepts an advertised tag. Existing full-SHA pins stay pinned to the selected tag's commit, and recognized version comments are updated. A SHA pin that cannot be matched to an advertised version tag fails `--check` and `--latest` with a per-reference error. Git's configured credentials are used for private repositories.
 
 pnpm workspace members share their owning workspace lockfile. Default and named catalog references are resolved before comparing versions, and catalog updates preserve the references in package manifests. Previews identify the catalog file and affected consumers. Selecting a catalog update affects every consumer of that entry, including consumers outside a file filter. Selecting different versions for the same catalog entry fails before writing.

@@ -22,7 +22,7 @@ func beginUpdateStages(ctx context.Context, requests []updateRequest, plans []Up
 		var paths []string
 		for _, batch := range lane.Batches {
 			for _, i := range batch.Indexes {
-				if selectedVersionIsCurrent(requests[i].Candidate.Current, requests[i].Version) {
+				if requestIsNoop(requests[i]) {
 					continue
 				}
 				indexes = append(indexes, i)

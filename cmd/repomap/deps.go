@@ -45,6 +45,8 @@ type DepsUpdateOptions struct {
 	Yes         bool     `json:"yes,omitempty" flag:"yes,y" help:"Skip the selection tree and apply the highest stable version to every matched dependency"`
 	Interactive bool     `json:"interactive,omitempty" flag:"interactive,i" help:"Show every dependency in the selection tree, including those with no newer version"`
 	Version     string   `json:"version,omitempty" flag:"version" help:"Apply this concrete version to all matched dependencies (Git sourced npm/pnpm dependencies require the interactive v SHA picker)"`
+	Source      string   `json:"source,omitempty" flag:"source" help:"Switch matched dependencies to their published release (remote: drop link:/file: specs, go.work use and local replace) or to a checkout under --local-root (local); only dependencies that can make the switch are matched"`
+	LocalRoot   string   `json:"local_root,omitempty" flag:"local-root" help:"Directory holding local checkouts as <host>/<owner>/<repo> (default: $(go env GOPATH)/src)"`
 	Check       bool     `json:"check" flag:"check" help:"Resolve and list available updates without prompting or writing (skips Git sourced npm/pnpm dependencies)"`
 	DryRun      bool     `json:"dry_run" flag:"dry-run" help:"Show planned dependency updates without running package-manager commands"`
 }
@@ -243,7 +245,13 @@ func runDepsUpdate(ctx context.Context, opts DepsUpdateOptions) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	source, err := depgraph.ParseUpdateSource(opts.Source)
+	if err != nil {
+		return nil, err
+	}
 	plans, err := depgraph.Update(ctx, path, depgraph.UpdateOptions{
+		Source:     source,
+		LocalRoot:  opts.LocalRoot,
 		Recursive:  opts.Recursive,
 		Security:   opts.Security,
 		Repository: opts.Repository,

@@ -80,6 +80,12 @@ type UpdateOptions struct {
 	Version     string
 	Interactive bool
 
+	// Source switches every matched dependency to its published release
+	// (remote) or to a checkout under LocalRoot (local), and limits the run to
+	// dependencies that can make that switch.
+	Source    UpdateSource
+	LocalRoot string
+
 	Check            bool
 	DryRun           bool
 	Runner           CommandRunner
@@ -120,6 +126,8 @@ type UpdateCandidate struct {
 	alias          *nodespec.Spec
 	catalog        *pnpm.Reference
 	git            *nodeGitSpec
+	local          *localSource
+	override       *envOverride
 	consumers      []string
 }
 
@@ -134,10 +142,13 @@ type UpdateChoice struct {
 
 // UpdateSelection is a dependency chosen for update together with the version
 // it should move to. An empty Version means the dependency was selected but has
-// no stable version to move to.
+// no stable version to move to, unless Source switches it to a local checkout.
 type UpdateSelection struct {
 	UpdateChoice
-	Version string `json:"version"`
+	Version string       `json:"version"`
+	Source  UpdateSource `json:"source,omitempty"`
+	// localTarget is the checkout a Source=local selection points at.
+	localTarget *localSource
 }
 
 // UpdateVersionPrompt is a single version question standing in for every
@@ -171,6 +182,11 @@ type UpdatePlan struct {
 	ChangedFiles  []string              `json:"changed_files,omitempty"`
 	SourceFile    string                `json:"source_file,omitempty"`
 	Consumers     []string              `json:"consumers,omitempty"`
+	// Local is where the dependency currently resolves locally, if anywhere.
+	Local string `json:"local,omitempty"`
+	// SwitchTo is the source change applied: "remote" or "local <path>".
+	SwitchTo      string   `json:"switch_to,omitempty"`
+	SourceCommand []string `json:"source_command,omitempty"`
 }
 
 func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan, error) {
@@ -183,8 +199,17 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	if opts.Latest && opts.Version != "" {
 		return nil, fmt.Errorf("--latest and --version are mutually exclusive")
 	}
-	if opts.Interactive && (opts.Latest || opts.Check || opts.Version != "") {
-		return nil, fmt.Errorf("--interactive cannot be combined with --latest, --stable, -y, --check, or --version")
+	if opts.Interactive && (opts.Latest || opts.Check || opts.Version != "" || opts.Source != UpdateSourceKeep) {
+		return nil, fmt.Errorf("--interactive cannot be combined with --latest, --stable, -y, --check, --version, or --source")
+	}
+	if _, err := ParseUpdateSource(string(opts.Source)); err != nil {
+		return nil, err
+	}
+	if opts.Source == UpdateSourceLocal && (opts.Version != "" || opts.Latest) {
+		return nil, fmt.Errorf("--source local points dependencies at checkouts and takes no --version, --latest, --stable, or -y")
+	}
+	if opts.Source != UpdateSourceKeep && opts.Security {
+		return nil, fmt.Errorf("--source cannot be combined with --security")
 	}
 	if opts.Security {
 		return updateSecurity(ctx, path, opts)
@@ -231,13 +256,28 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 		}
 		return nil, fmt.Errorf("no updatable dependencies found")
 	}
+	if opts.Source != UpdateSourceKeep {
+		if candidates = filterSourceSwitchCandidates(candidates, opts.Source); len(candidates) == 0 {
+			return nil, fmt.Errorf("no matched dependencies can switch to --source %s", opts.Source)
+		}
+	}
+	if opts.Source == UpdateSourceLocal {
+		return finishUpdate(applyLocalSourceUpdates(ctx, candidates, opts))
+	}
 
 	// --check lists available updates without writing; it takes precedence over
 	// the write modes so `--check --version`/`--check --latest` never mutate files.
 	if opts.Check {
 		choices, plansByKey := resolveUpdateChoices(ctx, candidates, opts)
 		for _, choice := range choices {
-			plansByKey[choice.Candidate.key()] = checkUpdatePlan(choice)
+			plan := checkUpdatePlan(choice)
+			if opts.Source == UpdateSourceRemote {
+				plan.SwitchTo = string(UpdateSourceRemote)
+				if choice.Candidate.Manager == ManagerGo {
+					plan.NewVersion = choice.Candidate.Current
+				}
+			}
+			plansByKey[choice.Candidate.key()] = plan
 		}
 		return finishUpdate(orderedUpdatePlans(candidates, plansByKey))
 	}
@@ -250,8 +290,10 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 
 	choices, plansByKey := resolveUpdateChoices(ctx, candidates, opts)
 
-	// --latest resolves each candidate to its highest stable version.
-	if opts.Latest {
+	// --latest resolves each candidate to its highest stable version; a bare
+	// --source remote keeps each Go require pin and takes the latest release of
+	// each linked package.
+	if opts.Latest || opts.Source == UpdateSourceRemote {
 		applyLatestUpdates(ctx, candidates, choices, plansByKey, opts)
 		return finishUpdate(orderedUpdatePlans(candidates, plansByKey))
 	}
@@ -263,7 +305,7 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	var selected []UpdateSelection
 	var ok bool
 	if opts.SelectCandidates == nil {
-		selected, ok, err = runUpdateChoiceTreePicker(ctx, opts.Runner, choices)
+		selected, ok, err = runUpdateChoiceTreePicker(ctx, opts, choices)
 		if err != nil {
 			return nil, err
 		}
@@ -291,6 +333,13 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	requests := make([]updateRequest, 0, len(selected))
 	for _, selection := range selected {
 		version := strings.TrimSpace(selection.Version)
+		if selection.Source == UpdateSourceLocal {
+			if selection.localTarget == nil {
+				return nil, fmt.Errorf("%s: a switch to a local checkout needs its checkout", selection.Candidate.Name)
+			}
+			requests = append(requests, updateRequest{Candidate: selection.Candidate, Source: UpdateSourceLocal, localTarget: selection.localTarget})
+			continue
+		}
 		if version == "" {
 			plansByKey[selection.Candidate.key()] = skippedUpdatePlan(selection.Candidate, noVersionSelectedReason(selection))
 			continue
@@ -304,7 +353,10 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 				return nil, fmt.Errorf("%s: Git selection must pin the original source to a full commit SHA", selection.Candidate.Name)
 			}
 		}
-		requests = append(requests, updateRequest{Candidate: selection.Candidate, Version: version})
+		if selection.Candidate.localNeedsSourceSwitch() && selection.Source != UpdateSourceRemote {
+			return nil, fmt.Errorf("%s: a linked package can only be updated by switching it to its published release", selection.Candidate.Name)
+		}
+		requests = append(requests, updateRequest{Candidate: selection.Candidate, Version: version, Source: selection.Source})
 	}
 	for key, plan := range applyUpdateRequests(ctx, includeCatalogConsumers(candidates, requests), opts) {
 		plansByKey[key] = plan
@@ -317,6 +369,9 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 func noVersionSelectedReason(selection UpdateSelection) string {
 	if selection.Candidate.git != nil {
 		return "no commit selected"
+	}
+	if selection.Candidate.localNeedsSourceSwitch() {
+		return localLinkSkipReason
 	}
 	if selection.UpToDate {
 		return "already up to date"
@@ -465,12 +520,14 @@ func discoverGoUpdateCandidates(project Project, includeIndirect bool) ([]Update
 	if err != nil {
 		return nil, err
 	}
+	goMod := filepath.Join(project.Dir, "go.mod")
+	ws, err := findGoWorkspace(project.Dir)
+	if err != nil {
+		return nil, err
+	}
 	var out []UpdateCandidate
 	for _, req := range file.Require {
 		if req.Indirect && !includeIndirect {
-			continue
-		}
-		if rep := goReplaceFor(file, req.Mod.Path, req.Mod.Version); rep != nil && isLocalRef(rep.New.Path) {
 			continue
 		}
 		out = append(out, UpdateCandidate{
@@ -479,8 +536,9 @@ func discoverGoUpdateCandidates(project Project, includeIndirect bool) ([]Update
 			Name:     req.Mod.Path,
 			Current:  req.Mod.Version,
 			Scope:    "require",
-			File:     filepath.Join(project.Dir, "go.mod"),
+			File:     goMod,
 			Dir:      project.Dir,
+			local:    goLocalSource(goMod, file, ws, req.Mod.Path, req.Mod.Version),
 		})
 	}
 	return out, nil
@@ -531,9 +589,6 @@ func discoverPackageJSONUpdateCandidates(project Project) ([]UpdateCandidate, er
 		sort.Strings(keys)
 		for _, name := range keys {
 			current := strings.TrimSpace(section.deps[name])
-			if isLocalUpdateSpec(current) {
-				continue
-			}
 			candidate := UpdateCandidate{
 				npmWorkspace: npmWorkspace,
 				Manager:      project.Manager,
@@ -543,6 +598,17 @@ func discoverPackageJSONUpdateCandidates(project Project) ([]UpdateCandidate, er
 				File:         path,
 				Dir:          project.Dir,
 				workspace:    workspace,
+			}
+			if isLocalPackageSpec(current) {
+				candidate.local, err = npmLocalSource(path, name, current)
+				if err != nil {
+					candidate.discoveryError = err.Error()
+				}
+				out = append(out, candidate)
+				continue
+			}
+			if isLocalUpdateSpec(current) {
+				continue
 			}
 			if strings.HasPrefix(current, "catalog:") {
 				if workspace == nil {
@@ -583,6 +649,7 @@ func discoverPackageJSONUpdateCandidates(project Project) ([]UpdateCandidate, er
 					continue
 				}
 			}
+			candidate.override = envOverrideFor(candidate.packageName())
 			out = append(out, candidate)
 		}
 	}

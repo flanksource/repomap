@@ -46,21 +46,58 @@ type updateChoiceTreeNode struct {
 	Selected  bool
 	Mode      updateVersionMode
 	Picked    string
-	Children  []*updateChoiceTreeNode
-	Choice    *UpdateChoice
-	Parent    *updateChoiceTreeNode
+	// Source is the source switch chosen with `o`; localTarget is the checkout
+	// a switch to local points at.
+	Source      UpdateSource
+	localTarget *localSource
+	Children    []*updateChoiceTreeNode
+	Choice      *UpdateChoice
+	Parent      *updateChoiceTreeNode
 }
 
 // resolvedVersion is the version this row will be updated to, or "" when the
-// row has only pre-releases available and none has been picked.
+// row has only pre-releases available and none has been picked, when it
+// switches to a local checkout, or when it is a linked package not yet switched
+// to its published release.
 func (n *updateChoiceTreeNode) resolvedVersion() string {
-	if n.Choice == nil {
+	if n.Choice == nil || n.Source == UpdateSourceLocal {
 		return ""
 	}
 	if n.Mode == updateVersionModeExplicit {
 		return n.Picked
 	}
+	candidate := n.Choice.Candidate
+	if candidate.localNeedsSourceSwitch() && n.Source != UpdateSourceRemote {
+		return ""
+	}
+	if candidate.Manager == ManagerGo && n.Source == UpdateSourceRemote {
+		return candidate.Current
+	}
 	return n.Choice.LatestStable
+}
+
+// toggleSource flips a linked row between staying local and switching to its
+// published release. It reports false for rows that switch to local instead,
+// which need their checkout discovered first.
+func (n *updateChoiceTreeNode) toggleSource() (needsCheckout bool, message string) {
+	candidate := n.Choice.Candidate
+	switch {
+	case candidate.override != nil:
+		return false, fmt.Sprintf("%s resolves through $%s; unset it to use the published package", candidate.Name, candidate.override.Env)
+	case n.Source != UpdateSourceKeep:
+		n.Source, n.localTarget = UpdateSourceKeep, nil
+		if candidate.localNeedsSourceSwitch() {
+			n.Selected = false
+		}
+		return false, ""
+	case candidate.local != nil:
+		n.Source, n.Selected = UpdateSourceRemote, true
+		return false, ""
+	case candidate.eligibleForLocalSwitch():
+		return true, ""
+	default:
+		return false, fmt.Sprintf("%s cannot be pointed at a local checkout", candidate.Name)
+	}
 }
 
 type updateChoiceTreeModel struct {
@@ -77,6 +114,10 @@ type updateChoiceTreeModel struct {
 	// resume; bubbletea owns the terminal while it runs, so the prompt cannot
 	// be opened from inside the model.
 	pendingPick *updateChoiceTreeNode
+	// pendingLocal asks the caller to discover this row's local checkout, which
+	// may shell out to the registry, and resume.
+	pendingLocal *updateChoiceTreeNode
+	message      string
 }
 
 func newUpdateChoiceTreeModel(choices []UpdateChoice) updateChoiceTreeModel {
@@ -299,7 +340,17 @@ func (m updateChoiceTreeModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.filtering {
 		return m.handleFilterKey(msg)
 	}
+	m.message = ""
 	switch msg.String() {
+	case "o":
+		if n := m.currentNode(); n != nil && !n.IsDir && n.Choice != nil {
+			needsCheckout, message := n.toggleSource()
+			m.message = message
+			if needsCheckout {
+				m.pendingLocal = n
+				return m, tea.Quit
+			}
+		}
 	case "ctrl+c", "esc", "q":
 		m.cancelled = true
 		return m, tea.Quit
@@ -478,7 +529,7 @@ func (m updateChoiceTreeModel) selections() []UpdateSelection {
 	walk = func(n *updateChoiceTreeNode) {
 		if !n.IsDir {
 			if n.Selected && n.Choice != nil {
-				out = append(out, UpdateSelection{UpdateChoice: *n.Choice, Version: n.resolvedVersion()})
+				out = append(out, UpdateSelection{UpdateChoice: *n.Choice, Version: n.resolvedVersion(), Source: n.Source, localTarget: n.localTarget})
 			}
 			return
 		}
@@ -512,9 +563,13 @@ func (m updateChoiceTreeModel) View() string {
 		))
 	} else {
 		b.WriteString(updateTreeStyled(
-			"  /=filter  space=toggle  a=toggle file  ctrl+a=all  n/s=stable  v=pick version  enter=confirm  esc=cancel",
+			"  /=filter  space=toggle  a=toggle file  ctrl+a=all  n/s=stable  v=pick version  o=local/remote  enter=confirm  esc=cancel",
 			updateTreeStyleHelp,
 		))
+	}
+	if m.message != "" {
+		b.WriteString("\n")
+		b.WriteString(updateTreeStyled("  "+m.message, "text-yellow-600"))
 	}
 	b.WriteString("\n\n")
 
@@ -600,7 +655,18 @@ func updateTreeChoiceChips(n *updateChoiceTreeNode) string {
 	if candidate.catalog != nil {
 		parts = append(parts, updateTreeStyled("catalog: "+cwdRelativePath(candidate.catalog.Workspace.File), "text-muted"))
 	}
+	if label := candidate.localLabel(); label != "" {
+		parts = append(parts, updateTreeStyled("local "+label, "font-mono text-yellow-600"))
+	}
 	switch version := n.resolvedVersion(); {
+	case n.Source == UpdateSourceLocal && n.localTarget != nil:
+		parts = append(parts, updateTreeStyled("→ local "+n.localTarget.label(), "font-mono text-cyan-600 font-bold"))
+	case n.Source == UpdateSourceRemote && version != "":
+		parts = append(parts, updateTreeStyled("→ remote "+version, "font-mono text-cyan-600 font-bold"))
+	case version == "" && candidate.localNeedsSourceSwitch() && choice.LatestStable != "":
+		parts = append(parts, updateTreeStyled("press o for remote "+choice.LatestStable, "text-yellow-600"))
+	case version == "" && candidate.localNeedsSourceSwitch():
+		parts = append(parts, updateTreeStyled("no stable release - press v", "text-yellow-600"))
 	case version == "" && candidate.git != nil:
 		parts = append(parts, updateTreeStyled("press v to choose commit", "text-yellow-600"))
 	case version == "" && candidate.Manager == ManagerGo && len(choice.Versions) == 0:
@@ -648,7 +714,8 @@ func countVisibleUpdateTreeLeaves(nodes []*updateChoiceTreeNode) int {
 // version for each in one screen. Picking an explicit version (`v`) needs the
 // terminal bubbletea is holding, so the model quits, the prompt runs, and the
 // tree resumes over the same node pointers with its state intact.
-func runUpdateChoiceTreePicker(ctx context.Context, runner CommandRunner, choices []UpdateChoice) ([]UpdateSelection, bool, error) {
+func runUpdateChoiceTreePicker(ctx context.Context, opts UpdateOptions, choices []UpdateChoice) ([]UpdateSelection, bool, error) {
+	runner := opts.Runner
 	if len(choices) == 0 {
 		return nil, false, nil
 	}
@@ -688,11 +755,29 @@ func runUpdateChoiceTreePicker(ctx context.Context, runner CommandRunner, choice
 			model.rebuildVisible()
 			continue
 		}
+		if node := finished.pendingLocal; node != nil {
+			model = finished
+			model.pendingLocal = nil
+			model.message = resolveUpdateTreeLocal(ctx, opts, node)
+			continue
+		}
 		if !finished.submitted {
 			return nil, false, nil
 		}
 		return finished.selections(), true, nil
 	}
+}
+
+// resolveUpdateTreeLocal points a row at its discovered checkout, or returns
+// why it cannot, leaving the row unchanged.
+func resolveUpdateTreeLocal(ctx context.Context, opts UpdateOptions, node *updateChoiceTreeNode) string {
+	target, err := discoverLocalCheckout(ctx, opts.Runner, opts.LocalRoot, node.Choice.Candidate)
+	if err != nil {
+		return err.Error()
+	}
+	node.Source, node.localTarget, node.Selected = UpdateSourceLocal, target, true
+	node.Mode, node.Picked = updateVersionModeStable, ""
+	return ""
 }
 
 // runUpdateChoiceTree renders one pass of the tree, holding the ANSI terminal
@@ -732,6 +817,10 @@ func promptUpdateTreeVersion(root, node *updateChoiceTreeNode, pick VersionSelec
 		row.Selected = true
 		row.Mode = updateVersionModeExplicit
 		row.Picked = strings.TrimSpace(version)
+		// A linked package's only versioned update is its published release.
+		if row.Choice.Candidate.localNeedsSourceSwitch() {
+			row.Source, row.localTarget = UpdateSourceRemote, nil
+		}
 	}
 }
 

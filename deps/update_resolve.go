@@ -45,8 +45,23 @@ func resolveUpdateChoices(ctx context.Context, candidates []UpdateCandidate, opt
 			continue
 		}
 		raw := rawByKey[candidate.resolutionKey()]
+		if raw.err != nil && candidate.localNeedsSourceSwitch() {
+			plansByKey[candidate.key()] = skippedUpdatePlan(candidate, "local only, no published release: "+raw.err.Error())
+			continue
+		}
 		if raw.err != nil {
 			plansByKey[candidate.key()] = failedUpdatePlan(candidate, raw.err.Error())
+			continue
+		}
+		// A linked package has no pin to compare against: every published
+		// release is a valid target for switching it back to the registry.
+		if candidate.localNeedsSourceSwitch() {
+			choices = append(choices, UpdateChoice{
+				Candidate:        candidate,
+				Versions:         raw.versions,
+				LatestStable:     latestStableVersion(raw.versions),
+				LatestPrerelease: latestPrereleaseVersion(raw.versions),
+			})
 			continue
 		}
 		if candidate.Manager == ManagerActions && len(raw.versions) == 0 {
@@ -115,7 +130,9 @@ func resolveUpdateChoices(ctx context.Context, candidates []UpdateCandidate, opt
 			choices = append(choices, UpdateChoice{Candidate: candidate, Versions: versions, LatestStable: latestStableVersion(versions)})
 			continue
 		}
-		if len(versions) == 0 && !opts.Interactive && (candidate.Manager != ManagerGo || opts.Check || opts.Latest) {
+		// Local rows stay listed even when up to date: switching their source is
+		// an update of its own.
+		if len(versions) == 0 && !opts.Interactive && candidate.source() == UpdateSourceRemote && (candidate.Manager != ManagerGo || opts.Check || opts.Latest) {
 			continue
 		}
 		choice := UpdateChoice{
