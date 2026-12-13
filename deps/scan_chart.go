@@ -80,7 +80,7 @@ func chartDependencyRoot(scanRoot, chartPath string, wantHelm, wantImage bool) (
 	var children []*Node
 	var warnings []Warning
 	if wantHelm {
-		children = append(children, chartSubchartNodes(chart, rel)...)
+		children = append(children, chartSubchartNodes(chart, rel, chartPath, data)...)
 	}
 	if wantImage {
 		imageNodes, imgWarnings := chartImageNodes(chartDir, scanRoot)
@@ -94,7 +94,7 @@ func chartDependencyRoot(scanRoot, chartPath string, wantHelm, wantImage bool) (
 	return root, warnings
 }
 
-func chartSubchartNodes(chart chartFile, chartRel string) []*Node {
+func chartSubchartNodes(chart chartFile, chartRel, chartPath string, chartData []byte) []*Node {
 	var nodes []*Node
 	for _, dep := range chart.Dependencies {
 		if dep.Name == "" {
@@ -106,6 +106,7 @@ func chartSubchartNodes(chart chartFile, chartRel string) []*Node {
 		node.Scope = "dependencies"
 		node.Source = dep.Repository
 		node.Path = chartRel
+		node.Location = chartSubchartLocation(chartPath, chartData, dep.Name)
 		nodes = append(nodes, node)
 	}
 	return nodes
@@ -116,7 +117,7 @@ func chartSubchartNodes(chart chartFile, chartRel string) []*Node {
 func chartImageNodes(chartDir, scanRoot string) ([]*Node, []Warning) {
 	seen := map[string]*Node{}
 	var order []string
-	add := func(ref, source string) {
+	add := func(ref, source, file string, data []byte) {
 		ref = strings.TrimSpace(strings.Trim(ref, `"'`))
 		if !looksLikeImage(ref) {
 			return
@@ -125,6 +126,7 @@ func chartImageNodes(chartDir, scanRoot string) ([]*Node, []Warning) {
 		if _, ok := seen[node.ID]; ok {
 			return
 		}
+		node.Location = chartImageLocation(file, data, ref)
 		seen[node.ID] = node
 		order = append(order, node.ID)
 	}
@@ -137,7 +139,7 @@ func chartImageNodes(chartDir, scanRoot string) ([]*Node, []Warning) {
 			warnings = append(warnings, Warning{Manager: ManagerImage, Project: chartRelPath(scanRoot, valuesPath), Message: fmt.Sprintf("parse values.yaml: %s", err)})
 		} else {
 			source := chartRelPath(scanRoot, valuesPath)
-			collectValuesImages(values, func(ref string) { add(ref, source) })
+			collectValuesImages(values, func(ref string) { add(ref, source, valuesPath, data) })
 		}
 	}
 	collectTemplateImages(chartDir, scanRoot, add)
@@ -224,7 +226,7 @@ func scalarString(v interface{}) string {
 
 // collectTemplateImages scans a chart's templates/ for literal `image:` values,
 // skipping Go-templated values that cannot be resolved offline.
-func collectTemplateImages(chartDir, scanRoot string, add func(ref, source string)) {
+func collectTemplateImages(chartDir, scanRoot string, add func(ref, source, file string, data []byte)) {
 	templatesDir := filepath.Join(chartDir, "templates")
 	_ = filepath.WalkDir(templatesDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !isTemplateFile(d.Name()) {
@@ -236,7 +238,7 @@ func collectTemplateImages(chartDir, scanRoot string, add func(ref, source strin
 		}
 		source := chartRelPath(scanRoot, path)
 		for _, ref := range imageValuesInTemplate(string(data)) {
-			add(ref, source)
+			add(ref, source, path, data)
 		}
 		return nil
 	})

@@ -58,10 +58,13 @@ func resolveNPMManifest(project Project) (*Node, []Warning, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to parse %s: %w", project.File, err)
 		}
-		return root, nil, nil
+		return root, nil, annotateNodeManifestLocations(root, project.Dir)
 	}
 	root, err := parsePackageJSON(filepath.Join(project.Dir, "package.json"))
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := annotateNodeManifestLocations(root, project.Dir); err != nil {
 		return nil, nil, err
 	}
 	return root, []Warning{{Manager: ManagerNPM, Project: project.Dir, Message: "offline package.json parsing includes direct dependencies only; install tree may be unavailable"}}, nil

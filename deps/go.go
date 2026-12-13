@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,13 +10,14 @@ import (
 )
 
 func resolveGoManifest(project Project, opts Options) (*Node, []Warning, error) {
-	file, err := loadGoModFile(project.Dir)
+	file, data, err := readGoMod(project.Dir)
 	if err != nil {
 		return nil, nil, err
 	}
 	root := NewNode(ManagerGo, file.Module.Mod.Path, "")
 	root.Path = filepath.Join(project.Dir, "go.mod")
 	root.Source = "go.mod"
+	locations := goRequireLocations(file, root.Path, data)
 	for _, req := range file.Require {
 		if req.Indirect && !opts.IncludeIndirect {
 			continue
@@ -23,6 +25,7 @@ func resolveGoManifest(project Project, opts Options) (*Node, []Warning, error) 
 		child := NewNode(ManagerGo, req.Mod.Path, req.Mod.Version)
 		child.Depth = 1
 		child.Direct = !req.Indirect
+		child.Location = locations[req.Mod.Path]
 		child.Scope = "require"
 		if req.Indirect {
 			child.Scope = "indirect"
@@ -38,11 +41,33 @@ func resolveGoManifest(project Project, opts Options) (*Node, []Warning, error) 
 }
 
 func loadGoModFile(dir string) (*modfile.File, error) {
+	file, _, err := readGoMod(dir)
+	return file, err
+}
+
+// readGoMod parses dir/go.mod and also returns its bytes for position lookups.
+func readGoMod(dir string) (*modfile.File, []byte, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return modfile.Parse("go.mod", data, nil)
+	file, err := modfile.Parse("go.mod", data, nil)
+	return file, data, err
+}
+
+// goRequireLocations maps each required module path to the span of
+// "<module> <version>" in go.mod, excluding a leading single-line `require`
+// keyword and any trailing comment.
+func goRequireLocations(file *modfile.File, path string, data []byte) map[string]*Location {
+	out := make(map[string]*Location, len(file.Require))
+	for _, req := range file.Require {
+		start, end := req.Syntax.Start.Byte, req.Syntax.End.Byte
+		if !req.Syntax.InBlock {
+			start += bytes.Index(data[start:end], []byte(req.Mod.Path))
+		}
+		out[req.Mod.Path] = spanLocation(path, data, start, end)
+	}
+	return out
 }
 
 func goReplaceFor(file *modfile.File, path, version string) *modfile.Replace {

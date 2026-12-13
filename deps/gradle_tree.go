@@ -41,6 +41,11 @@ func resolveGradleTree(ctx context.Context, project Project, opts Options) (*Nod
 	root.Source = filepath.Base(project.File)
 	applyGradleScope(root)
 	markDirectByDepth(root)
+	declared, err := parseGradleBuildFile(project.File)
+	if err != nil {
+		return nil, nil, fmt.Errorf("locate declarations in %s: %w", project.File, err)
+	}
+	annotateDeclaredLocations(root, declared)
 	return root, nil, nil
 }
 

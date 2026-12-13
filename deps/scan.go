@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"time"
@@ -117,6 +118,10 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 		warnings = append(warnings, remoteWarnings...)
 	}
 
+	if err := relativizeLocations(roots, scanBaseDir(absPath)); err != nil {
+		return nil, err
+	}
+
 	filteredRoots := make([]*Node, 0, len(roots))
 	for _, root := range roots {
 		if filtered := filterAndPrune(root, opts.Filters, opts.MaxDepth); filtered != nil {
@@ -159,6 +164,15 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 		export.Roots = filteredRoots
 	}
 	return export, nil
+}
+
+// scanBaseDir is the directory Location.File is relative to: the scan path, or
+// its parent when the scan path is a single file.
+func scanBaseDir(absPath string) string {
+	if info, err := os.Stat(absPath); err == nil && !info.IsDir() {
+		return filepath.Dir(absPath)
+	}
+	return absPath
 }
 
 type projectResolution struct {

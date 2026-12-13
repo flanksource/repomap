@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,7 @@ func TestParseMavenTGF(t *testing.T) {
 
 func TestResolveMavenTreeCommandArgs(t *testing.T) {
 	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "pom.xml"), `<project><groupId>org.app</groupId><artifactId>app</artifactId><version>1</version><dependencies><dependency><groupId>org.foo</groupId><artifactId>bar</artifactId><version>1.0</version></dependency></dependencies></project>`)
 	runner := &fakeRunner{onRun: func(cmd Command) (CommandResult, error) {
 		outFile := mavenOutputFile(cmd.Args)
 		if outFile == "" {
