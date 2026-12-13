@@ -34,6 +34,7 @@ func (c *chartResolver) expand(ctx context.Context, dep chartDepEntry, parentDep
 	for _, img := range imgNodes {
 		img.Depth = parentDepth + 1
 		img.Direct = false
+		img.Location = nil
 		children = append(children, img)
 	}
 	for _, w := range imgWarns {

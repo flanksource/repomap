@@ -15,6 +15,9 @@ func resolvePNPMManifest(project Project) (*Node, []Warning, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := annotateNodeManifestLocations(root, project.Dir); err != nil {
+		return nil, nil, err
+	}
 	return root, []Warning{{Manager: ManagerPNPM, Project: project.Dir, Message: "offline pnpm-lock.yaml parsing may approximate peer and hoisting semantics"}}, nil
 }
 

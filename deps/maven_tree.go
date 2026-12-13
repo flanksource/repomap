@@ -48,6 +48,11 @@ func resolveMavenTree(ctx context.Context, project Project, opts Options) (*Node
 	root.Path = project.File
 	root.Source = "pom.xml"
 	markDirectByDepth(root)
+	declared, err := parseMavenPOM(project.File)
+	if err != nil {
+		return nil, nil, fmt.Errorf("locate declarations in %s: %w", project.File, err)
+	}
+	annotateDeclaredLocations(root, declared)
 	return root, nil, nil
 }
 

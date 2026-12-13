@@ -29,6 +29,9 @@ func resolveActionsManifest(project Project) (*Node, []Warning, error) {
 		node.Path = filepath.ToSlash(project.File)
 		node.Direct = true
 		node.Depth = 1
+		if node.Location, err = lineNeedleLocation(project.File, content, ref.Line, node.Source); err != nil {
+			return nil, nil, toolError{err}
+		}
 		root.Children = append(root.Children, node)
 	}
 	var warnings []Warning

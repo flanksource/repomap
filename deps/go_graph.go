@@ -17,7 +17,7 @@ func resolveGoGraph(ctx context.Context, project Project, opts Options) (*Node, 
 	if _, err := exec.LookPath("go"); err != nil {
 		return nil, nil, toolError{fmt.Errorf("go binary not found on PATH; rerun with --depth 1 for offline direct-only output: %w", err)}
 	}
-	file, err := loadGoModFile(project.Dir)
+	file, data, err := readGoMod(project.Dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -48,7 +48,7 @@ func resolveGoGraph(ctx context.Context, project Project, opts Options) (*Node, 
 	}
 	root.Path = filepath.Join(project.Dir, "go.mod")
 	root.Source = "go.mod"
-	applyGoModMetadata(root, file)
+	applyGoModMetadata(root, file, goRequireLocations(file, root.Path, data))
 
 	warning := Warning{
 		Manager: ManagerGo,
@@ -102,7 +102,7 @@ func goModNodeKey(graph *edgeGraph, field string) string {
 
 // applyGoModMetadata overlays go.mod metadata onto the resolved graph: direct vs
 // indirect requirement scope and replace directives (Source/Local).
-func applyGoModMetadata(root *Node, file *modfile.File) {
+func applyGoModMetadata(root *Node, file *modfile.File, locations map[string]*Location) {
 	requires := map[string]*modfile.Require{}
 	for _, req := range file.Require {
 		requires[req.Mod.Path] = req
@@ -112,8 +112,9 @@ func applyGoModMetadata(root *Node, file *modfile.File) {
 		if n == nil {
 			return
 		}
-		if req, ok := requires[n.Name]; ok {
+		if req, ok := requires[n.Name]; ok && n.Version == req.Mod.Version {
 			n.Direct = !req.Indirect
+			n.Location = locations[n.Name]
 			if req.Indirect {
 				n.Scope = "indirect"
 			} else {

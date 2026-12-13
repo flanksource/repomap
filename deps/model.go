@@ -101,23 +101,27 @@ type Node struct {
 	Circular    bool    `json:"circular,omitempty"`
 	Duplicate   *DupRef `json:"duplicate,omitempty"`
 	Children    []*Node `json:"children,omitempty"`
-	properties  map[string]string
+	// Location is the declaration site, relative to the scan root. Set for
+	// direct dependencies; nil for transitive nodes.
+	Location   *Location `json:"location,omitempty"`
+	properties map[string]string
 }
 
 type FlatNode struct {
-	PackageName string  `json:"package_name,omitempty"`
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Version     string  `json:"version,omitempty"`
-	Manager     Manager `json:"manager"`
-	Scope       string  `json:"scope,omitempty"`
-	Source      string  `json:"source,omitempty"`
-	Path        string  `json:"path,omitempty"`
-	Direct      bool    `json:"direct,omitempty"`
-	Dev         bool    `json:"dev,omitempty"`
-	Optional    bool    `json:"optional,omitempty"`
-	Local       bool    `json:"local,omitempty"`
-	Depth       int     `json:"depth"`
+	PackageName string    `json:"package_name,omitempty"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Version     string    `json:"version,omitempty"`
+	Manager     Manager   `json:"manager"`
+	Scope       string    `json:"scope,omitempty"`
+	Source      string    `json:"source,omitempty"`
+	Path        string    `json:"path,omitempty"`
+	Direct      bool      `json:"direct,omitempty"`
+	Dev         bool      `json:"dev,omitempty"`
+	Optional    bool      `json:"optional,omitempty"`
+	Local       bool      `json:"local,omitempty"`
+	Depth       int       `json:"depth"`
+	Location    *Location `json:"location,omitempty"`
 }
 
 type Edge struct {
