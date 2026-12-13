@@ -93,16 +93,12 @@ func expandGoWorkProjects(root string, projects []Project, recursive bool) ([]Pr
 			if err != nil {
 				return nil, fmt.Errorf("%s use %s: %w", file, use.Path, err)
 			}
-			mod, err := loadGoModFile(dir)
-			if err != nil {
+			if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 				return nil, fmt.Errorf("%s use %s: %w", file, use.Path, err)
-			}
-			if mod.Module == nil {
-				return nil, fmt.Errorf("%s: missing module directive", dir)
 			}
 			if !seen[dir] {
 				seen[dir] = true
-				out = append(out, Project{Manager: ManagerGo, Dir: dir, File: filepath.Join(dir, "go.mod"), Name: mod.Module.Mod.Path})
+				out = append(out, Project{Manager: ManagerGo, Dir: dir, File: filepath.Join(dir, "go.mod"), Name: filepath.Base(dir)})
 			}
 			queue = append(queue, filepath.Join(dir, "go.work"))
 		}

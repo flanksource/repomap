@@ -56,6 +56,10 @@ type ImageVersionResolver interface {
 var newDefaultImageResolver = func() ImageVersionResolver { return imageupdate.NewResolver() }
 
 type UpdateOptions struct {
+	NoConflictPrompt   bool
+	ResolveConflict    ConflictResolver
+	conflictsPrepared  bool
+	blockedGo          map[string]error
 	ImageScanner       security.ImageScanner
 	Recursive          bool
 	Security           bool
@@ -80,6 +84,11 @@ type UpdateOptions struct {
 	Version     string
 	Interactive bool
 
+	// GitRef pins every matched Go, npm, or pnpm dependency to the commit a
+	// pull/merge request number, branch, tag, or full SHA resolves to on the
+	// dependency's own repository.
+	GitRef string
+
 	// Source switches every matched dependency to its published release
 	// (remote) or to a checkout under LocalRoot (local), and limits the run to
 	// dependencies that can make that switch.
@@ -98,6 +107,7 @@ type UpdateOptions struct {
 // resource metadata and image/chart name patterns. It has no effect on package
 // managers, whose candidates come from manifest/lockfile parsing.
 type DiscoverFilter struct {
+	blockedGo       map[string]error
 	Recursive       bool
 	IncludeIndirect bool
 	Matcher         repomap.ResourceMatcher
@@ -106,29 +116,30 @@ type DiscoverFilter struct {
 }
 
 type UpdateCandidate struct {
-	discoveryError string
-	PackageName    string                    `json:"package_name,omitempty"`
-	ImageSecurity  *security.ImageChange     `json:"image_security,omitempty"`
-	Indirect       bool                      `json:"indirect,omitempty"`
-	ImportChains   [][]string                `json:"import_chains,omitempty"`
-	Security       []security.Alert          `json:"security,omitempty"`
-	Manager        Manager                   `json:"manager"`
-	Name           string                    `json:"name"`
-	Current        string                    `json:"current"`
-	Scope          string                    `json:"scope,omitempty"`
-	File           string                    `json:"file"`
-	Dir            string                    `json:"dir"`
-	Target         *imageupdate.UpdateTarget `json:"-"`
-	action         *actions.Reference
-	actionSkip     string
-	workspace      *pnpm.Workspace
-	npmWorkspace   *npm.Workspace
-	alias          *nodespec.Spec
-	catalog        *pnpm.Reference
-	git            *nodeGitSpec
-	local          *localSource
-	override       *envOverride
-	consumers      []string
+	conflictFailure bool
+	discoveryError  string
+	PackageName     string                    `json:"package_name,omitempty"`
+	ImageSecurity   *security.ImageChange     `json:"image_security,omitempty"`
+	Indirect        bool                      `json:"indirect,omitempty"`
+	ImportChains    [][]string                `json:"import_chains,omitempty"`
+	Security        []security.Alert          `json:"security,omitempty"`
+	Manager         Manager                   `json:"manager"`
+	Name            string                    `json:"name"`
+	Current         string                    `json:"current"`
+	Scope           string                    `json:"scope,omitempty"`
+	File            string                    `json:"file"`
+	Dir             string                    `json:"dir"`
+	Target          *imageupdate.UpdateTarget `json:"-"`
+	action          *actions.Reference
+	actionSkip      string
+	workspace       *pnpm.Workspace
+	npmWorkspace    *npm.Workspace
+	alias           *nodespec.Spec
+	catalog         *pnpm.Reference
+	git             *nodeGitSpec
+	local           *localSource
+	override        *envOverride
+	consumers       []string
 }
 
 type UpdateChoice struct {
@@ -211,6 +222,17 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	if opts.Source != UpdateSourceKeep && opts.Security {
 		return nil, fmt.Errorf("--source cannot be combined with --security")
 	}
+	if opts.Repository != "" && !opts.Security {
+		return nil, fmt.Errorf("--repo requires --security")
+	}
+	if opts.GitRef != "" && (opts.Latest || opts.Version != "" || opts.Interactive || opts.Check || opts.Source != UpdateSourceKeep || opts.Security) {
+		return nil, fmt.Errorf("a #<ref> pin cannot be combined with --latest, --stable, --version, --interactive, --check, --source, or --security")
+	}
+	var recoveryErr error
+	opts, recoveryErr = prepareGoConflicts(ctx, path, opts)
+	if recoveryErr != nil {
+		return nil, recoveryErr
+	}
 	if opts.Security {
 		return updateSecurity(ctx, path, opts)
 	}
@@ -234,6 +256,7 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 	}
 
 	filter := DiscoverFilter{
+		blockedGo:     opts.blockedGo,
 		Recursive:     opts.Recursive,
 		Matcher:       repomap.NewResourceMatcher(opts.Kind, opts.Namespace, opts.Name, opts.Selector),
 		ImagePatterns: splitUpdatePatterns(opts.Image),
@@ -255,6 +278,13 @@ func Update(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan,
 			return nil, fmt.Errorf("no direct dependencies matched %q", strings.Join(patterns, ","))
 		}
 		return nil, fmt.Errorf("no updatable dependencies found")
+	}
+	if opts.GitRef != "" {
+		plans, err := applyGitRefUpdates(ctx, candidates, opts)
+		if err != nil {
+			return nil, err
+		}
+		return finishUpdate(plans)
 	}
 	if opts.Source != UpdateSourceKeep {
 		if candidates = filterSourceSwitchCandidates(candidates, opts.Source); len(candidates) == 0 {
@@ -396,6 +426,7 @@ func DiscoverUpdateCandidates(path string, managers []Manager, filter DiscoverFi
 	var reports []UpdatePlan
 	record := func(project Project, err error) {
 		c := UpdateCandidate{Manager: project.Manager, File: project.File, Dir: project.Dir, Name: filepath.Base(project.File), Scope: "discovery", discoveryError: err.Error()}
+		c.conflictFailure = filter.blockedGo[project.Dir] != nil
 		out = append(out, c)
 	}
 	var packageErr error
@@ -415,6 +446,10 @@ func DiscoverUpdateCandidates(path string, managers []Manager, filter DiscoverFi
 			for _, project := range projects {
 				switch project.Manager {
 				case ManagerGo:
+					if blocked := filter.blockedGo[project.Dir]; blocked != nil {
+						record(project, blocked)
+						continue
+					}
 					candidates, err := discoverGoUpdateCandidates(project, filter.IncludeIndirect)
 					if err != nil {
 						record(project, err)
@@ -519,6 +554,9 @@ func discoverGoUpdateCandidates(project Project, includeIndirect bool) ([]Update
 	file, err := modfile.Parse("go.mod", data, nil)
 	if err != nil {
 		return nil, err
+	}
+	if file.Module == nil {
+		return nil, fmt.Errorf("%s: missing module directive", project.File)
 	}
 	goMod := filepath.Join(project.Dir, "go.mod")
 	ws, err := findGoWorkspace(project.Dir)
@@ -659,7 +697,7 @@ func discoverPackageJSONUpdateCandidates(project Project) ([]UpdateCandidate, er
 func filterUpdateCandidates(candidates []UpdateCandidate, patterns []string) []UpdateCandidate {
 	out := make([]UpdateCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if candidate.matches(patterns) {
+		if candidate.conflictFailure || candidate.matches(patterns) {
 			out = append(out, candidate)
 		}
 	}

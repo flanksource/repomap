@@ -32,6 +32,9 @@ func discoverUpdateProjects(root string, managers []Manager, recursive bool) ([]
 	for _, project := range projects {
 		if project.Manager == ManagerNPM && selected[ManagerPNPM] {
 			workspace, err := pnpm.Find(project.Dir)
+			if errors.Is(err, pnpm.ErrExcluded) && !withinPath(project.Dir, root) {
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}

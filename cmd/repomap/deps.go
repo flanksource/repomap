@@ -40,11 +40,11 @@ type DepsUpdateOptions struct {
 	Selector    []string `json:"selector,omitempty" flag:"selector,l" help:"Filter image/helm targets by label selector, e.g. app=nginx"`
 	Image       []string `json:"image,omitempty" flag:"image" help:"Only container images matching this repo pattern (MatchItem syntax)"`
 	Chart       []string `json:"chart,omitempty" flag:"chart" help:"Only Helm charts matching this name (MatchItem syntax)"`
-	Latest      bool     `json:"latest,omitempty" flag:"latest" help:"Resolve each matched dependency to its highest stable version without prompting (skips Git sourced npm/pnpm dependencies)"`
+	Latest      bool     `json:"latest,omitempty" flag:"latest" help:"Select highest stable versions automatically; Go conflicts still prompt (skips Git sourced npm/pnpm dependencies)"`
 	Stable      bool     `json:"stable,omitempty" flag:"stable" help:"Alias for --latest"`
 	Yes         bool     `json:"yes,omitempty" flag:"yes,y" help:"Skip the selection tree and apply the highest stable version to every matched dependency"`
 	Interactive bool     `json:"interactive,omitempty" flag:"interactive,i" help:"Show every dependency in the selection tree, including those with no newer version"`
-	Version     string   `json:"version,omitempty" flag:"version" help:"Apply this concrete version to all matched dependencies (Git sourced npm/pnpm dependencies require the interactive v SHA picker)"`
+	Version     string   `json:"version,omitempty" flag:"version" help:"Apply a concrete version; Go conflicts still prompt unless -y (Git sourced npm/pnpm dependencies require the interactive v SHA picker)"`
 	Source      string   `json:"source,omitempty" flag:"source" help:"Switch matched dependencies to their published release (remote: drop link:/file: specs, go.work use and local replace) or to a checkout under --local-root (local); only dependencies that can make the switch are matched"`
 	LocalRoot   string   `json:"local_root,omitempty" flag:"local-root" help:"Directory holding local checkouts as <host>/<owner>/<repo> (default: $(go env GOPATH)/src)"`
 	Check       bool     `json:"check" flag:"check" help:"Resolve and list available updates without prompting or writing (skips Git sourced npm/pnpm dependencies)"`
@@ -169,6 +169,17 @@ request head, then a recent commit. The full SHA is pinned. Git sourced Node
 dependencies require this interactive choice; --check and --latest skip them,
 and --version rejects them.
 
+Append #<ref> to the expr to pin Go, npm, and pnpm dependencies headlessly:
+#<number> takes a GitHub pull request / GitLab merge request head, a full
+40-character SHA is used as-is, and anything else is a branch or tag. The ref
+is resolved with git ls-remote against each dependency's repository (the Go
+module origin, the declared Git source, or the npm registry "repository"
+field) and the full SHA is pinned; registry Node dependencies switch to a Git
+source, keeping a monorepo directory as pnpm "&path:<dir>". A pull request or
+SHA must match dependencies from a single repository. Combine with --dry-run
+to preview; it cannot be combined with --latest, --version, -i, --check,
+--source, or --security.
+
 Use -y (or --latest/--stable) to skip the tree and take the highest stable
 version for everything, or --version to apply a concrete version. Confirmed
 updates are applied together, batching the dependencies of a manifest into one
@@ -176,6 +187,13 @@ package-manager run, then only the updater's changes are staged, preserving
 existing staged and unstaged work. pnpm catalogs retain their references and
 share the workspace lockfile. --dry-run and --check never write or stage.
 Update and staging failures return nonzero; written files remain for review.
+
+Go merge and staging conflicts open a recovery menu, including with --latest,
+--stable, or --version. Review diffs, retry manual resolution, choose an available
+Git index side, regenerate go.sum from a valid go.mod, or skip/abort. Replacing
+or staging complete files requires a preview confirmation that includes existing
+user edits. -y/--yes/--update never prompt or resolve conflicts automatically.
+Headless runs report recovery commands; --check/--dry-run never resolve conflicts.
 
 Use --check to list updateable dependencies without prompting or writing.
 
@@ -192,6 +210,8 @@ EXAMPLES:
   repomap deps update 'path:apps/*/package.json'
   repomap deps update 'helm:mission-control' --manager helm
   repomap deps update 'npm:@flanksource/*' ./web --manager npm
+  repomap deps update '@flanksource/clicky-ui#126' --dry-run
+  repomap deps update 'github.com/flanksource/clicky#main'
   repomap deps update 'left-pad,!*beta*' --dry-run`)
 }
 
@@ -237,6 +257,13 @@ func runDepsUpdate(ctx context.Context, opts DepsUpdateOptions) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	expr, gitRef, err := splitGitRefExpr(expr)
+	if err != nil {
+		return nil, err
+	}
+	if gitRef != "" && (opts.Latest || opts.Stable) {
+		return nil, fmt.Errorf("a #<ref> pin cannot be combined with --latest or --stable")
+	}
 	path, err := resolvePath(rawPath)
 	if err != nil {
 		return nil, err
@@ -250,26 +277,26 @@ func runDepsUpdate(ctx context.Context, opts DepsUpdateOptions) (any, error) {
 		return nil, err
 	}
 	plans, err := depgraph.Update(ctx, path, depgraph.UpdateOptions{
-		Source:     source,
-		LocalRoot:  opts.LocalRoot,
-		Recursive:  opts.Recursive,
-		Security:   opts.Security,
-		Repository: opts.Repository,
-		Managers:   managers,
-		Filters:    updateFilters(opts.Filter, expr),
-		Kind:       opts.Kind,
-		Namespace:  opts.Namespace,
-		Name:       opts.Name,
-		Selector:   opts.Selector,
-		Image:      opts.Image,
-		Chart:      opts.Chart,
-		// --stable and -y both mean "highest stable, no prompting", which is
-		// exactly what --latest already does.
-		Latest:      opts.Latest || opts.Stable || opts.Yes || opts.Update,
-		Interactive: opts.Interactive,
-		Version:     opts.Version,
-		Check:       opts.Check,
-		DryRun:      opts.DryRun,
+		Source:           source,
+		LocalRoot:        opts.LocalRoot,
+		Recursive:        opts.Recursive,
+		Security:         opts.Security,
+		Repository:       opts.Repository,
+		Managers:         managers,
+		Filters:          updateFilters(opts.Filter, expr),
+		Kind:             opts.Kind,
+		Namespace:        opts.Namespace,
+		Name:             opts.Name,
+		Selector:         opts.Selector,
+		Image:            opts.Image,
+		Chart:            opts.Chart,
+		NoConflictPrompt: opts.Yes || opts.Update,
+		Latest:           opts.Latest || opts.Stable || (opts.Yes || opts.Update) && opts.Version == "" && gitRef == "",
+		GitRef:           gitRef,
+		Interactive:      opts.Interactive,
+		Version:          opts.Version,
+		Check:            opts.Check,
+		DryRun:           opts.DryRun,
 	})
 	if err != nil {
 		return nil, err
@@ -286,6 +313,22 @@ func updateFilters(filter []string, expr string) []string {
 		out = append(out, expr)
 	}
 	return out
+}
+
+// splitGitRefExpr splits a trailing #<ref> (pull request number, branch, tag, or
+// full commit SHA) off the positional expr, e.g. "@flanksource/clicky-ui#126".
+func splitGitRefExpr(expr string) (pattern, ref string, err error) {
+	pattern, ref, found := strings.Cut(expr, "#")
+	if !found {
+		return expr, "", nil
+	}
+	switch {
+	case strings.TrimSpace(ref) == "" || strings.ContainsAny(ref, "#,&\t "):
+		return "", "", fmt.Errorf("invalid Git ref in %q: expected <pattern>#<pr|branch|tag|sha>", expr)
+	case strings.TrimSpace(pattern) == "" || strings.Contains(pattern, ","):
+		return "", "", fmt.Errorf("%q: a #<ref> pin needs a single dependency pattern before the #", expr)
+	}
+	return pattern, ref, nil
 }
 
 // parseDepsUpdateArgs interprets the optional positional [expr] [path]. With one

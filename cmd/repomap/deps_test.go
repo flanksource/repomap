@@ -252,3 +252,28 @@ func TestParseDepsUpdateArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitGitRefExpr(t *testing.T) {
+	cases := []struct {
+		expr, pattern, ref, err string
+	}{
+		{expr: "@flanksource/clicky-ui#126", pattern: "@flanksource/clicky-ui", ref: "126"},
+		{expr: "github.com/flanksource/clicky#feat/x", pattern: "github.com/flanksource/clicky", ref: "feat/x"},
+		{expr: "@flanksource/clicky-ui", pattern: "@flanksource/clicky-ui"},
+		{expr: "widget#", err: "invalid Git ref"},
+		{expr: "#main", err: "single dependency pattern"},
+		{expr: "a,b#main", err: "single dependency pattern"},
+	}
+	for _, c := range cases {
+		pattern, ref, err := splitGitRefExpr(c.expr)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("splitGitRefExpr(%q) error = %v, want %q", c.expr, err, c.err)
+			}
+			continue
+		}
+		if err != nil || pattern != c.pattern || ref != c.ref {
+			t.Fatalf("splitGitRefExpr(%q) = %q, %q, %v; want %q, %q", c.expr, pattern, ref, err, c.pattern, c.ref)
+		}
+	}
+}

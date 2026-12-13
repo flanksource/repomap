@@ -100,6 +100,8 @@ local files.
 
 Use `repomap deps update --security --check` to list updates for open GitHub Dependabot alerts. Set `GITHUB_TOKEN` or `GH_TOKEN` with Dependabot alerts read permission. The repository is inferred from `origin`; use `--repo owner/name` to override it. All severities are included, and dismissed or withdrawn alerts are excluded.
 
+Security updates show task progress for discovery, repository alerts, image scans, dependency explanations, version resolution, application, verification, and staging. Supervisors consume no concurrency slots, so `--max-concurrent=1` can run the complete workflow. Independent apply lanes finish before verification and staging, including when another lane fails. Progress is written to stderr; JSON output remains on stdout.
+
 Transitive security findings show their import chains in the terminal and structured `import_chains` in JSON. Go uses `go mod why -m` to show actual package imports; npm/pnpm use the local lockfile graph. Missing local paths are reported explicitly.
 
 For npm/pnpm, chains include only vulnerable versions within the selected workspace packages. pnpm peer variants retain their separate dependency graphs. A safe direct version does not hide a vulnerable nested copy; nested copies remain report-only findings that identify the parent dependency to update.
@@ -146,6 +148,16 @@ repomap deps update 'github.com/flanksource/clicky' ./service
 
 The SHA picker lists remote branches and the 30 newest advertised GitHub pull request or GitLab merge request heads by tip commit date, then shows up to 30 recent commits from the selected ref. It pins the full commit SHA. Go writes the toolchain's canonical module version for that commit; npm and pnpm retain the declared Git source with `#<sha>`. pnpm catalog references and comments remain intact. `--check` and `--latest` skip Git sourced npm/pnpm dependencies with a reason, and `--version` rejects them so a registry version cannot replace a Git source.
 
+To pin without the picker, append `#<ref>` to the dependency pattern. `#<number>` is a GitHub pull request or GitLab merge request head, a full 40-character SHA is used as-is, and anything else is a branch or tag. The ref is resolved with `git ls-remote` against each dependency's repository: the Go module origin, the declared Git source, or the registry `repository` field for published npm/pnpm packages. The full SHA is pinned, so a registry dependency switches to a Git source; a monorepo package keeps its directory as pnpm `&path:<dir>` (npm cannot install a Git subdirectory and is refused). A pull request number or SHA must match dependencies from a single repository.
+
+```bash
+# @flanksource/clicky-ui -> github:flanksource/clicky-ui#<sha>&path:packages/ui
+repomap deps update '@flanksource/clicky-ui#126' --dry-run
+
+# go get github.com/flanksource/clicky@<sha of main>
+repomap deps update 'github.com/flanksource/clicky#main'
+```
+
 #### Local checkouts
 
 Dependencies resolved from a local checkout are listed with a `Local` column instead of being dropped: npm/pnpm `link:`, `file:`, `portal:` and path specs, Go modules provided by a `go.work` `use` entry, and local `replace` directives in `go.work` or `go.mod`. A link whose target is missing or holds a different package fails that dependency. Packages a tool swaps through the environment are reported too (today `@flanksource/facet` under `FACET_PACKAGE_PATH`); repomap cannot change your environment, so unset the variable to use the published release.
@@ -187,7 +199,9 @@ Discovery, lookup, update, lockfile, and staging failures are reported per affec
 
 A shared failure is printed once on stderr; affected table rows refer to its number, such as `failed [1]`. JSON retains structured success and failure fields, including `written`, `staged`, `error`, and `stage_error`. Failed mutating commands are not retried. Conflicting staging patches remain unstaged while disjoint patches can publish. A concurrent index change prevents publication in that repository and preserves the real index; written files remain available for review with `git diff` and `git diff --cached`. Resolve overlapping edits and select the intended hunks deliberately with `git add -p -- <path>`; rerunning the updater does not stage changes already at the selected version. Repomap does not commit, push, reset, or stash changes.
 
-If an update is blocked by an unmerged target, removing conflict markers alone does not mark it resolved in Git. Review the resolution, then run `git add -- <path>` from the reported repository. Run `git diff --name-only --diff-filter=U` to check for remaining unmerged files. Once it prints no paths, rerun your original update command, for example `repomap deps update --filter '*flanksource*' --latest`.
+Go merge and staging conflicts open a recovery menu, including with `--latest`, `--stable`, and `--version`. Review staged and unstaged diffs, retry after manual resolution, accept reviewed working files, choose an available Git index stage 2/3, or regenerate `go.sum` once `go.mod` is valid. Staging conflicts offer an isolated retry or explicitly staging complete working files, including existing user edits. Replacements and full-file staging require a diff preview and confirmation. Checksum regeneration uses a scratch modfile and previews changes to both files. Skip leaves the conflict unresolved while independent updates finish; abort stops remaining work without rolling back completed changes. Unresolved conflicts return nonzero.
+
+`-y`, `--yes`, and `--update` never prompt or resolve conflicts automatically. Headless runs print recovery guidance. Removing conflict markers alone does not mark a file resolved in Git: review the resolution, run `git add -- <path>` from the reported repository, then check `git diff --name-only --diff-filter=U`. Rerun without `-y`/`--update` to use the recovery menu. `--check` and `--dry-run` never apply resolutions or stage files.
 
 ### `cache-warm`
 

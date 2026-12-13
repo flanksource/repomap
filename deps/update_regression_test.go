@@ -22,6 +22,28 @@ var _ = Describe("pnpm update discovery", func() {
 		Expect(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644)).To(Succeed())
 	}
+	DescribeTable("ignores excluded packages while preserving independent nested workspaces", func(workspace string) {
+		write("pnpm-workspace.yaml", workspace)
+		write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+		write("package.json", `{"dependencies":{"root-lib":"1.0.0"}}`)
+		write("examples/package.json", `{"dependencies":{"excluded-lib":"1.0.0"}}`)
+		write("cli/pnpm-workspace.yaml", "packages: ['.']\n")
+		write("cli/package.json", `{"dependencies":{"cli-lib":"1.0.0"}}`)
+		candidates, err := DiscoverUpdateCandidates(dir, []Manager{ManagerPNPM}, DiscoverFilter{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(candidates).To(ConsistOf(
+			HaveField("Name", "root-lib"), HaveField("Name", "cli-lib"),
+		))
+	},
+		Entry("with no packages field", "overrides:\n  acme-lib: 1.0.0\n"),
+		Entry("with explicit exclusions", "packages: ['*', '!examples']\n"),
+	)
+	It("reports an explicitly selected excluded package", func() {
+		write("pnpm-workspace.yaml", "packages: ['.']\n")
+		write("examples/package.json", `{"dependencies":{"excluded-lib":"1.0.0"}}`)
+		_, err := DiscoverUpdateCandidates(filepath.Join(dir, "examples"), []Manager{ManagerPNPM}, DiscoverFilter{})
+		Expect(err).To(MatchError(ContainSubstring("excluded from pnpm workspace")))
+	})
 	It("resolves a catalog and discovers members without local lockfiles", func() {
 		write("pnpm-workspace.yaml", "packages: ['packages/*']\ncatalog:\n  '@example/ui': 0.3.47\n")
 		write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")

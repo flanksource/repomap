@@ -3,6 +3,7 @@ package gitstage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +80,25 @@ var _ = Describe("staging the updater delta", func() {
 		Expect(err.Error()).To(ContainSubstring("git add -p -- 'package.json'"))
 		Expect(err.Error()).To(ContainSubstring("does not stage updates already at the selected version"))
 		Expect(os.ReadFile(filepath.Join(dir, ".git/index"))).To(Equal(original))
+	})
+	It("names the conflicting file and includes the entire unstaged group in the review", func(ctx SpecContext) {
+		write("package-lock.json", "version=1\n")
+		git("add", "--", "package-lock.json")
+		write("package-lock.json", "version=user\n")
+		s := begin("package.json", "package-lock.json")
+		write("package.json", "name=original\n\n\n\n\nversion=2\n")
+		write("package-lock.json", "version=2\n")
+		_, err := s.Stage(ctx)
+		Expect(err).To(MatchError(HavePrefix("The update overlaps existing edits in package-lock.json.")))
+		Expect(err.Error()).To(ContainSubstring("git diff -- 'package-lock.json' 'package.json'"))
+		Expect(errors.Unwrap(err)).To(MatchError(ContainSubstring("git apply")))
+	})
+	It("keeps the Git diagnostic when the trial index has no conflicts", func(ctx SpecContext) {
+		s := begin("package.json")
+		cause := errors.New("git apply failed to lock the index")
+		err := s.stagingFailure(ctx, s.index, []string{"package.json"}, cause)
+		Expect(errors.Is(err, cause)).To(BeTrue())
+		Expect(err.Error()).To(HavePrefix(cause.Error() + "\nYour staged changes are intact."))
 	})
 	It("stages newly generated files and deletions", func() {
 		s := begin("package.json", "pnpm-lock.yaml")

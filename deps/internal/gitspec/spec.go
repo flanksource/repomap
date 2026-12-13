@@ -15,11 +15,15 @@ type Spec struct {
 	Remote string
 	Base   string
 	Ref    string
+	// Params holds the pnpm fragment parameters other than the ref, such as
+	// "path:packages/ui", in declaration order.
+	Params []string
 }
 
 func Parse(value string) (Spec, bool, error) {
 	value = strings.TrimSpace(value)
-	base, ref, _ := strings.Cut(value, "#")
+	base, fragment, _ := strings.Cut(value, "#")
+	ref, params := splitFragment(fragment)
 	if base == "" {
 		return Spec{}, false, nil
 	}
@@ -78,11 +82,37 @@ func Parse(value string) (Spec, bool, error) {
 			return Spec{}, false, fmt.Errorf("unsupported Git dependency URL scheme %q", parsed.Scheme)
 		}
 	}
-	return Spec{Remote: remote, Base: base, Ref: ref}, true, nil
+	return Spec{Remote: remote, Base: base, Ref: ref, Params: params}, true, nil
 }
 
 func (s Spec) Pin(sha string) string {
-	return s.Base + "#" + sha
+	return strings.Join(append([]string{s.Base + "#" + sha}, s.Params...), "&")
+}
+
+// Path is the package directory inside the repository, from a "path:" param.
+func (s Spec) Path() string {
+	for _, param := range s.Params {
+		if path, ok := strings.CutPrefix(param, "path:"); ok {
+			return path
+		}
+	}
+	return ""
+}
+
+// splitFragment separates pnpm "&path:<dir>" parameters from the ref; any other
+// part, including npm "semver:<range>", stays in the ref.
+func splitFragment(fragment string) (string, []string) {
+	var refs, params []string
+	for _, part := range strings.Split(fragment, "&") {
+		switch {
+		case part == "":
+		case strings.HasPrefix(part, "path:"):
+			params = append(params, part)
+		default:
+			refs = append(refs, part)
+		}
+	}
+	return strings.Join(refs, "&"), params
 }
 
 func ValidCommitSHA(sha string) bool {

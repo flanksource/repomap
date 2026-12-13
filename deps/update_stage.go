@@ -2,7 +2,9 @@ package deps
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"sort"
 
 	"github.com/flanksource/repomap/deps/internal/gitstage"
 )
@@ -47,6 +49,11 @@ func beginUpdateStages(ctx context.Context, requests []updateRequest, plans []Up
 			continue
 		}
 		stages = append(stages, updateStage{session: session, indexes: indexes})
+		if requests[indexes[0]].Candidate.Manager == ManagerGo && !opts.NoConflictPrompt {
+			session.Resolve = func(ctx context.Context, review *gitstage.Review, cause error) (bool, error) {
+				return resolveStagingConflict(ctx, review, requests, indexes, opts, cause)
+			}
+		}
 	}
 	return stages
 }
@@ -82,13 +89,28 @@ func finishUpdateStages(ctx context.Context, plans []UpdatePlan, stages []update
 			}
 		}
 	}
-	for _, group := range byRoot {
+	var roots []string
+	for root := range byRoot {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	aborted := false
+	for _, root := range roots {
+		group := byRoot[root]
 		var sessions []*gitstage.Session
 		for _, stage := range group {
 			sessions = append(sessions, stage.session)
 		}
-		results := gitstage.Publish(ctx, sessions)
+		results := make([]gitstage.Result, len(sessions))
+		if aborted {
+			for i := range results {
+				results[i].Error = context.Canceled
+			}
+		} else {
+			results = gitstage.Publish(ctx, sessions)
+		}
 		for j, result := range results {
+			aborted = aborted || errors.Is(result.Error, context.Canceled)
 			for _, i := range group[j].indexes {
 				for _, path := range result.Paths {
 					plans[i].Staged = append(plans[i].Staged, cwdRelativePath(filepath.Join(group[j].session.Root, path)))

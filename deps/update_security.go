@@ -8,11 +8,19 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/flanksource/clicky/task"
+	fc "github.com/flanksource/commons/context"
 	"github.com/flanksource/repomap"
 	"github.com/flanksource/repomap/deps/security"
 )
 
 func updateSecurity(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan, error) {
+	return updateTask(ctx, "Security updates", func(ctx fc.Context, _ *task.Task) ([]UpdatePlan, error) {
+		return executeSecurityUpdate(ctx, path, opts)
+	}, task.WithSlots(0)).GetResult()
+}
+
+func executeSecurityUpdate(ctx context.Context, path string, opts UpdateOptions) ([]UpdatePlan, error) {
 	if opts.Runner == nil {
 		opts.Runner = ExecRunner{}
 	}
@@ -30,7 +38,9 @@ func updateSecurity(ctx context.Context, path string, opts UpdateOptions) ([]Upd
 	if allManagers {
 		discoveryManagers = nil
 	}
-	candidates, err := DiscoverUpdateCandidates(path, discoveryManagers, DiscoverFilter{IncludeIndirect: true, Recursive: opts.Recursive, Matcher: repomap.NewResourceMatcher(opts.Kind, opts.Namespace, opts.Name, opts.Selector), ImagePatterns: splitUpdatePatterns(opts.Image)})
+	candidates, err := updateTask(ctx, "Discovering security dependencies", func(_ fc.Context, _ *task.Task) ([]UpdateCandidate, error) {
+		return DiscoverUpdateCandidates(path, discoveryManagers, DiscoverFilter{blockedGo: opts.blockedGo, IncludeIndirect: true, Recursive: opts.Recursive, Matcher: repomap.NewResourceMatcher(opts.Kind, opts.Namespace, opts.Name, opts.Selector), ImagePatterns: splitUpdatePatterns(opts.Image)})
+	}).GetResult()
 	if err != nil && !errors.Is(err, ErrNoDependencies) {
 		var partial *UpdateError
 		if !errors.As(err, &partial) {
@@ -51,7 +61,10 @@ func updateSecurity(ctx context.Context, path string, opts UpdateOptions) ([]Upd
 	if err != nil {
 		return nil, err
 	}
-	if err := attachSecurityChains(ctx, selected, reports, opts); err != nil {
+	_, err = updateTask(ctx, "Explaining vulnerable dependencies", func(ctx fc.Context, _ *task.Task) (struct{}, error) {
+		return struct{}{}, attachSecurityChains(ctx, selected, reports, opts)
+	}).GetResult()
+	if err != nil {
 		return nil, err
 	}
 	if len(selected) == 0 {
