@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"golang.org/x/mod/module"
 	"strings"
+	"time"
 
+	"github.com/flanksource/clicky"
 	"github.com/flanksource/clicky/task"
 	flanksourceContext "github.com/flanksource/commons/context"
 	"github.com/flanksource/repomap/deps/security"
@@ -173,16 +175,26 @@ func resolveRawVersionsByKey(ctx context.Context, candidates []UpdateCandidate, 
 		}
 	}
 
-	results := make([]rawVersionResult, len(keys))
-	group := task.StartGroup[int]("Resolving dependency versions", task.WithConcurrency(updateResolveConcurrency))
-	for _, lookup := range groupVersionLookups(keys, rep) {
-		indexes, candidates := lookup.indexes, lookup.candidates
-		group.Add(lookup.name, func(_ flanksourceContext.Context, tk *task.Task) (int, error) {
+	if len(keys) == 0 {
+		return map[string]rawVersionResult{}
+	}
+	group := clicky.StartGroup[map[string]rawVersionResult]("Resolving dependency versions", task.WithConcurrency(updateResolveConcurrency))
+	var handles []task.TypedTask[map[string]rawVersionResult]
+	lookups := groupVersionLookups(keys, rep)
+	for _, lookup := range lookups {
+		lookup := lookup
+		taskOpts := []task.Option{task.WithContext(ctx), task.WithCancellationDrain(), task.WithRetryConfig(task.RetryConfig{MaxRetries: 0})}
+		if lookup.candidates[0].Manager == ManagerImage {
+			taskOpts = append(taskOpts, task.WithTimeout(30*time.Second))
+		}
+		handles = append(handles, group.Add(lookup.name, func(ctx flanksourceContext.Context, tk *task.Task) (map[string]rawVersionResult, error) {
 			tk.Infof("looking up published versions")
+			results := map[string]rawVersionResult{}
 			var failed bool
-			for i, candidate := range candidates {
+			for i, candidate := range lookup.candidates {
 				versions, err := lookup.resolve(ctx, opts, candidate)
-				results[indexes[i]] = rawVersionResult{versions: versions, err: err}
+				results[candidate.resolutionKey()] = rawVersionResult{versions: versions, err: err}
+				tk.SetProgress(i+1, len(lookup.candidates))
 				if err != nil {
 					tk.Warnf("%s: %s", candidate.Name, err.Error())
 					failed = true
@@ -193,14 +205,20 @@ func resolveRawVersionsByKey(ctx context.Context, candidates []UpdateCandidate, 
 			} else {
 				tk.Success()
 			}
-			return indexes[0], nil
-		})
+			return results, nil
+		}, taskOpts...))
 	}
-	_, _ = group.GetResults()
-
 	byKey := make(map[string]rawVersionResult, len(keys))
-	for i, key := range keys {
-		byKey[key] = results[i]
+	for i, handle := range handles {
+		results, err := handle.GetResult()
+		for _, candidate := range lookups[i].candidates {
+			key := candidate.resolutionKey()
+			if err != nil {
+				byKey[key] = rawVersionResult{err: err}
+			} else {
+				byKey[key] = results[key]
+			}
+		}
 	}
 	return byKey
 }

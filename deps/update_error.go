@@ -37,7 +37,7 @@ func finishUpdate(plans []UpdatePlan) ([]UpdatePlan, error) {
 			if !found {
 				id = len(failures) + 1
 				ids[key] = id
-				failures = append(failures, fmt.Errorf("[%d] %s: %s", id, updateFailureContext(plans, failure.label, failure.reason), key))
+				failures = append(failures, fmt.Errorf("[%d] %s", id, updateFailureMessage(plans, failure.label, failure.reason)))
 			}
 			status = append(status, fmt.Sprintf("%s [%d]", failure.label, id))
 		}
@@ -55,7 +55,7 @@ func commandFailure(cmd Command, result CommandResult, err error) string {
 	return fmt.Sprintf("%s (cwd %s): %v: %s", cmd.String(), cmd.Dir, err, strings.TrimSpace(result.Stderr+"\n"+result.Stdout))
 }
 
-func updateFailureContext(plans []UpdatePlan, label, reason string) string {
+func updateFailureMessage(plans []UpdatePlan, label, reason string) string {
 	var files []string
 	dependencies, alerts := map[string]bool{}, map[string]bool{}
 	for _, plan := range plans {
@@ -74,5 +74,21 @@ func updateFailureContext(plans []UpdatePlan, label, reason string) string {
 			alerts[fmt.Sprint(alert.Number)+"\x00"+alert.URL] = true
 		}
 	}
-	return fmt.Sprintf("%s (%d dependencies, %d alerts)", strings.Join(files, ", "), len(dependencies), len(alerts))
+	counts := fmt.Sprintf("%d %s", len(dependencies), pluralizeDependency(len(dependencies)))
+	if len(alerts) == 1 {
+		counts += ", 1 alert"
+	} else if len(alerts) > 1 {
+		counts += fmt.Sprintf(", %d alerts", len(alerts))
+	}
+	target := fmt.Sprintf("%s (%s)", strings.Join(files, ", "), counts)
+	if label != "stage failed" {
+		return fmt.Sprintf("%s: %s: %s", target, label, reason)
+	}
+	lines := strings.Split(reason, "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = "    " + line
+		}
+	}
+	return fmt.Sprintf("Could not stage %s\n%s", target, strings.Join(lines, "\n"))
 }

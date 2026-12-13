@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/flanksource/clicky/task"
+	fc "github.com/flanksource/commons/context"
 	"github.com/flanksource/repomap/deps/security"
 )
 
@@ -51,7 +53,9 @@ func resolveSecurityImage(ctx context.Context, candidate UpdateCandidate, versio
 	if err != nil {
 		return candidate, err
 	}
-	after, err := opts.ImageScanner.Scan(ctx, value)
+	after, err := updateTask(ctx, "Scanning proposed image "+value, func(ctx fc.Context, _ *task.Task) (security.ImageReport, error) {
+		return opts.ImageScanner.Scan(ctx, value)
+	}).GetResult()
 	if err != nil {
 		return candidate, err
 	}

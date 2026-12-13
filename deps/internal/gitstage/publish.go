@@ -3,6 +3,7 @@ package gitstage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,6 +49,15 @@ func Publish(ctx context.Context, sessions []*Session) []Result {
 			continue
 		}
 		results[i].Paths, results[i].Error = s.apply(ctx, trial)
+		if results[i].Error != nil && s.Resolve != nil {
+			results[i].Paths, results[i].Error = s.resolve(ctx, trial, data, results[i].Error)
+		}
+		if errors.Is(results[i].Error, context.Canceled) {
+			for j := i + 1; j < len(results); j++ {
+				results[j].Error = context.Canceled
+			}
+			break
+		}
 		if results[i].Error == nil {
 			if err := os.Rename(trial, candidate); err != nil {
 				results[i].Paths = nil

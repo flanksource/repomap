@@ -12,6 +12,7 @@ import (
 )
 
 type Session struct {
+	Resolve  func(context.Context, *Review, error) (bool, error)
 	Root     string
 	index    string
 	original []byte
@@ -145,7 +146,7 @@ func (s *Session) apply(ctx context.Context, candidate string) ([]string, error)
 		return nil, err
 	}
 	if _, err = runGit(ctx, s.Root, candidate, patch, "apply", "--cached", "--3way", "--whitespace=nowarn", "-"); err != nil {
-		return nil, fmt.Errorf("cannot stage updater changes; original index preserved: %w\n%s", err, s.stagingNextSteps(changed))
+		return nil, s.stagingFailure(ctx, candidate, changed, err)
 	}
 	return changed, nil
 }

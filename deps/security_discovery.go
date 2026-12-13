@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/flanksource/clicky"
+	"github.com/flanksource/clicky/task"
+	fc "github.com/flanksource/commons/context"
 	"github.com/flanksource/repomap/deps/security"
 )
 
@@ -44,12 +47,19 @@ func discoverSecurityUpdates(ctx context.Context, path string, candidates []Upda
 		updates, notes, err := discoverImageSecurityUpdates(ctx, images, opts)
 		return updates, append(reports, notes...), err
 	}
-	checkouts, notes, err := independentSecurityCheckouts(ctx, path, packages, opts)
-	reports = append(reports, notes...)
+	checkoutResult, err := updateTask(ctx, "Identifying security repositories", func(ctx fc.Context, _ *task.Task) (securityCheckoutResult, error) {
+		checkouts, notes, err := independentSecurityCheckouts(ctx, path, packages, opts)
+		return securityCheckoutResult{checkouts, notes}, err
+	}).GetResult()
+	reports = append(reports, checkoutResult.Reports...)
 	if err != nil {
 		return nil, reports, err
 	}
-	cache := map[string][]security.Alert{}
+	imagesTask := imageSecurityTask(ctx, images, opts)
+	checkouts := checkoutResult.Checkouts
+	var group task.TypedGroup[[]security.Alert]
+	cache := map[string]task.TypedTask[[]security.Alert]{}
+	checkoutRepos := map[string]string{}
 	for _, checkout := range checkouts {
 		repo := opts.Repository
 		if repo == "" {
@@ -69,26 +79,55 @@ func discoverSecurityUpdates(ctx context.Context, path string, candidates []Upda
 			}
 			continue
 		}
-		alerts, ok := cache[repo]
-		if !ok {
-			alerts, err = opts.AlertSource.Alerts(ctx, repo)
-			if err != nil {
-				for _, c := range checkout.candidates {
-					reports = append(reports, failedUpdatePlan(c, err.Error()))
-				}
-				continue
+		checkoutRepos[checkout.root] = repo
+		if _, ok := cache[repo]; !ok {
+			if len(cache) == 0 {
+				group = clicky.StartGroup[[]security.Alert]("Fetching Dependabot alerts", task.WithConcurrency(updateResolveConcurrency))
 			}
-			cache[repo] = alerts
+			repo := repo
+			cache[repo] = group.Add(repo, func(ctx fc.Context, _ *task.Task) ([]security.Alert, error) {
+				return opts.AlertSource.Alerts(ctx, repo)
+			}, task.WithContext(ctx), task.WithCancellationDrain(), task.WithRetryConfig(task.RetryConfig{MaxRetries: 0}))
 		}
-		matches, notes := matchCheckoutAlerts(ctx, securityMatch{Root: checkout.root, Path: checkout.paths[0], Paths: checkout.paths, Candidates: checkout.candidates, Alerts: alerts, Options: opts, AllManagers: all})
-		selected = append(selected, matches...)
-		reports = append(reports, notes...)
 	}
-	imageUpdates, imageReports, err := discoverImageSecurityUpdates(ctx, images, opts)
-	if err != nil {
-		return selected, reports, err
+	var matching task.TypedGroup[securityDiscoveryResult]
+	var handles []task.TypedTask[securityDiscoveryResult]
+	var owners []securityCheckout
+	for _, checkout := range checkouts {
+		repo, ok := checkoutRepos[checkout.root]
+		if !ok {
+			continue
+		}
+		alerts, err := cache[repo].GetResult()
+		if err != nil {
+			for _, c := range checkout.candidates {
+				reports = append(reports, failedUpdatePlan(c, err.Error()))
+			}
+			continue
+		}
+		if len(handles) == 0 {
+			matching = clicky.StartGroup[securityDiscoveryResult]("Matching security alerts", task.WithConcurrency(updateResolveConcurrency))
+		}
+		checkout := checkout
+		handles = append(handles, matching.Add("Matching alerts in "+checkout.root, func(ctx fc.Context, _ *task.Task) (securityDiscoveryResult, error) {
+			matches, notes := matchCheckoutAlerts(ctx, securityMatch{Root: checkout.root, Path: checkout.paths[0], Paths: checkout.paths, Candidates: checkout.candidates, Alerts: alerts, Options: opts, AllManagers: all})
+			return securityDiscoveryResult{matches, notes}, nil
+		}, task.WithContext(ctx), task.WithCancellationDrain(), task.WithRetryConfig(task.RetryConfig{MaxRetries: 0})))
+		owners = append(owners, checkout)
 	}
-	return append(selected, imageUpdates...), append(reports, imageReports...), nil
+	for i, handle := range handles {
+		result, err := handle.GetResult()
+		if err != nil {
+			for _, c := range owners[i].candidates {
+				reports = append(reports, failedUpdatePlan(c, err.Error()))
+			}
+			continue
+		}
+		selected = append(selected, result.Candidates...)
+		reports = append(reports, result.Reports...)
+	}
+	imageResult, err := imagesTask.GetResult()
+	return append(selected, imageResult.Candidates...), append(reports, imageResult.Reports...), err
 }
 
 func matchCheckoutAlerts(ctx context.Context, input securityMatch) ([]UpdateCandidate, []UpdatePlan) {
@@ -167,10 +206,23 @@ func independentSecurityCheckouts(ctx context.Context, path string, candidates [
 }
 
 func discoverImageSecurityUpdates(ctx context.Context, candidates []UpdateCandidate, opts UpdateOptions) ([]UpdateCandidate, []UpdatePlan, error) {
+	if len(candidates) == 0 {
+		return nil, nil, nil
+	}
 	var selected []UpdateCandidate
 	var reports []UpdatePlan
+	group := clicky.StartGroup[security.ImageReport]("Scanning current images", task.WithConcurrency(1))
+	cache := map[string]task.TypedTask[security.ImageReport]{}
 	for _, candidate := range candidates {
-		report, err := opts.ImageScanner.Scan(ctx, candidate.Target.CurrentValue)
+		reference := candidate.Target.CurrentValue
+		if _, ok := cache[reference]; !ok {
+			cache[reference] = group.Add(reference, func(ctx fc.Context, _ *task.Task) (security.ImageReport, error) {
+				return opts.ImageScanner.Scan(ctx, reference)
+			}, task.WithContext(ctx), task.WithCancellationDrain(), task.WithRetryConfig(task.RetryConfig{MaxRetries: 0}))
+		}
+	}
+	for _, candidate := range candidates {
+		report, err := cache[candidate.Target.CurrentValue].GetResult()
 		if err != nil {
 			reports = append(reports, failedUpdatePlan(candidate, err.Error()))
 			continue

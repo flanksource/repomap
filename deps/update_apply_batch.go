@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/flanksource/clicky"
 	"github.com/flanksource/clicky/task"
 	flanksourceContext "github.com/flanksource/commons/context"
 	"github.com/flanksource/repomap/deps/internal/npm"
@@ -68,11 +69,14 @@ func applyUpdateRequests(ctx context.Context, requests []updateRequest, opts Upd
 	}
 	stages := beginUpdateStages(ctx, requests, plans, opts)
 	runUpdateLanes(ctx, groupUpdateBatchesIntoLanes(groupUpdateRequestsIntoBatches(requests)), requests, plans, opts)
-	refreshUpdateWorkspaces(ctx, requests, plans, opts)
-	verifyGitPins(ctx, requests, plans, opts)
-	verifySourceSwitches(requests, plans, opts)
-	verifySecurityUpdates(ctx, requests, plans, opts)
-	finishUpdateStages(ctx, plans, stages)
+	updatePhase(ctx, "Refreshing workspace lockfiles", plans, func(ctx context.Context) { refreshUpdateWorkspaces(ctx, requests, plans, opts) })
+	updatePhase(ctx, "Verifying dependency updates", plans, func(ctx context.Context) {
+		verifyGitPins(ctx, requests, plans, opts)
+		verifySourceSwitches(requests, plans, opts)
+		verifySecurityUpdates(ctx, requests, plans, opts)
+	})
+	// Staging also closes trial indexes, including after cancellation.
+	updatePhase(context.WithoutCancel(ctx), "Staging verified updates", plans, func(context.Context) { finishUpdateStages(ctx, plans, stages) })
 
 	plansByKey := make(map[string]UpdatePlan, len(requests))
 	for i, request := range requests {
@@ -216,37 +220,40 @@ func runUpdateLanes(ctx context.Context, lanes []updateLane, requests []updateRe
 	if len(lanes) == 0 {
 		return
 	}
-	if len(lanes) == 1 {
-		for _, batch := range lanes[0].Batches {
-			if updateLaneFailed(lanes[0].Batches, plans) {
-				markBlockedBatch(batch, plans, lanes[0].Batches)
-				continue
-			}
-			applyUpdateBatch(ctx, batch, requests, plans, opts)
-		}
-		return
-	}
-	group := task.StartGroup[int]("Applying dependency updates", task.WithConcurrency(updateApplyConcurrency))
-	for i, lane := range lanes {
-		idx, batches := i, lane.Batches
-		group.Add(updateLaneTaskName(batches), func(_ flanksourceContext.Context, tk *task.Task) (int, error) {
-			for _, batch := range batches {
-				if updateLaneFailed(batches, plans) {
-					markBlockedBatch(batch, plans, batches)
+	group := clicky.StartGroup[[]UpdatePlan]("Applying dependency updates", task.WithConcurrency(updateApplyConcurrency))
+	var handles []task.TypedTask[[]UpdatePlan]
+	for _, lane := range lanes {
+		lane := lane
+		local := append([]UpdatePlan(nil), plans...)
+		handles = append(handles, group.Add(updateLaneTaskName(lane.Batches), func(ctx flanksourceContext.Context, tk *task.Task) ([]UpdatePlan, error) {
+			for j, batch := range lane.Batches {
+				if updateLaneFailed(lane.Batches, local) {
+					markBlockedBatch(batch, local, lane.Batches)
 					continue
 				}
 				tk.Infof("updating %d %s %s", len(batch.Indexes), batch.Manager, pluralizeDependency(len(batch.Indexes)))
-				applyUpdateBatch(ctx, batch, requests, plans, opts)
+				applyUpdateBatch(ctx, batch, requests, local, opts)
+				tk.SetProgress(j+1, len(lane.Batches))
 			}
-			if updateLaneFailed(batches, plans) {
-				tk.Failed()
-				return idx, fmt.Errorf("updates failed in %s", updateLaneTaskName(batches))
+			if updateLaneFailed(lane.Batches, local) {
+				return local, fmt.Errorf("updates failed in %s", updateLaneTaskName(lane.Batches))
 			}
-			tk.Success()
-			return idx, nil
-		})
+			return local, nil
+		}, task.WithContext(ctx), task.WithCancellationDrain(), task.WithRetryConfig(task.RetryConfig{MaxRetries: 0})))
 	}
-	_, _ = group.GetResults()
+	for j, handle := range handles {
+		local, err := handle.GetResult()
+		for _, batch := range lanes[j].Batches {
+			for _, i := range batch.Indexes {
+				if len(local) > i {
+					plans[i] = local[i]
+				}
+				if err != nil && plans[i].Error == "" && !plans[i].Written {
+					plans[i].Error = err.Error()
+				}
+			}
+		}
+	}
 }
 
 func updateLaneTaskName(batches []updateBatch) string {

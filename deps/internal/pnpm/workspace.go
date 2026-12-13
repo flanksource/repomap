@@ -1,6 +1,7 @@
 package pnpm
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,6 +31,8 @@ type Reference struct {
 	Line      int
 }
 
+var ErrExcluded = errors.New("excluded from pnpm workspace")
+
 func Find(dir string) (*Workspace, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -50,7 +53,7 @@ func Find(dir string) (*Workspace, error) {
 				}
 			}
 			if !w.Contains(dir) {
-				return nil, fmt.Errorf("%s is excluded from pnpm workspace %s", dir, file)
+				return nil, fmt.Errorf("%s is %w %s", dir, ErrExcluded, file)
 			}
 			return w, nil
 		}
