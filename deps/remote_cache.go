@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/commons/xdg"
+
 	"golang.org/x/sync/singleflight"
 )
 
@@ -69,9 +71,9 @@ type diskCache struct {
 	group    singleflight.Group
 }
 
-// newDiskCache builds the production cache rooted at os.UserCacheDir()/repomap.
+// newDiskCache builds the production cache rooted at the user cache directory under repomap.
 func newDiskCache(now func() time.Time, runner CommandRunner, labels labelResolver) (*diskCache, error) {
-	base, err := os.UserCacheDir()
+	base, err := xdg.CacheDir()
 	if err != nil {
 		return nil, fmt.Errorf("locating user cache dir: %w", err)
 	}
