@@ -133,7 +133,7 @@ func TestDepsUpdateCommandRegistered(t *testing.T) {
 	if manager == nil {
 		t.Fatal("manager flag not registered")
 	}
-	if !strings.Contains(manager.Usage, "go, npm, pnpm, image/docker, helm") {
+	if !strings.Contains(manager.Usage, "go, npm, pnpm, actions, image/docker, helm") {
 		t.Fatalf("manager help should document update-supported managers, got %q", manager.Usage)
 	}
 }
@@ -250,5 +250,30 @@ func TestParseDepsUpdateArgs(t *testing.T) {
 				t.Fatalf("parseDepsUpdateArgs(%#v) = (%q, %q), want (%q, %q)", tc.args, expr, path, tc.wantExpr, tc.wantPath)
 			}
 		})
+	}
+}
+
+func TestSplitGitRefExpr(t *testing.T) {
+	cases := []struct {
+		expr, pattern, ref, err string
+	}{
+		{expr: "@flanksource/clicky-ui#126", pattern: "@flanksource/clicky-ui", ref: "126"},
+		{expr: "github.com/flanksource/clicky#feat/x", pattern: "github.com/flanksource/clicky", ref: "feat/x"},
+		{expr: "@flanksource/clicky-ui", pattern: "@flanksource/clicky-ui"},
+		{expr: "widget#", err: "invalid Git ref"},
+		{expr: "#main", err: "single dependency pattern"},
+		{expr: "a,b#main", err: "single dependency pattern"},
+	}
+	for _, c := range cases {
+		pattern, ref, err := splitGitRefExpr(c.expr)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Fatalf("splitGitRefExpr(%q) error = %v, want %q", c.expr, err, c.err)
+			}
+			continue
+		}
+		if err != nil || pattern != c.pattern || ref != c.ref {
+			t.Fatalf("splitGitRefExpr(%q) = %q, %q, %v; want %q, %q", c.expr, pattern, ref, err, c.pattern, c.ref)
+		}
 	}
 }

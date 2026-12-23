@@ -2,6 +2,7 @@ package deps
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 
@@ -35,7 +36,10 @@ func discoverImageDependencyRoots(root string, managers []Manager, matcher repom
 		if manager == "" || (len(selected) > 0 && !selected[manager]) {
 			continue
 		}
-		node := nodeForImageTarget(target, manager)
+		node, err := nodeForImageTarget(conf.RepoPath(), target, manager)
+		if err != nil {
+			return nil, nil, err
+		}
 		switch manager {
 		case ManagerImage:
 			imageChildren = append(imageChildren, node)
@@ -66,8 +70,20 @@ func imageDependencyRoot(manager Manager, name, path string, children []*Node) *
 	return root
 }
 
-func nodeForImageTarget(target imageupdate.UpdateTarget, manager Manager) *Node {
+// nodeForImageTarget builds the dependency node for target. Its Location is the
+// CurrentValue text on target.FieldLine; the absolute file path is repoPath/target.File.
+func nodeForImageTarget(repoPath string, target imageupdate.UpdateTarget, manager Manager) (*Node, error) {
+	abs := filepath.Join(repoPath, filepath.FromSlash(target.File))
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, err
+	}
+	location, err := lineNeedleLocation(abs, data, target.FieldLine, target.CurrentValue)
+	if err != nil {
+		return nil, err
+	}
 	node := NewNode(manager, updateTargetName(target), updateTargetCurrentVersion(target))
+	node.Location = location
 	node.Direct = true
 	node.Depth = 1
 	node.Scope = updateTargetScope(target)
@@ -77,7 +93,7 @@ func nodeForImageTarget(target imageupdate.UpdateTarget, manager Manager) *Node 
 	node.setProp(propKind, target.Ref.Kind)
 	node.setProp(propResource, target.Ref.Name)
 	node.setProp(propContainer, target.ContainerName)
-	return node
+	return node, nil
 }
 
 func imageTargetSource(target imageupdate.UpdateTarget) string {

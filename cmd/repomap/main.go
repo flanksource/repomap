@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/flanksource/clicky"
+	"github.com/flanksource/clicky/extensions"
 	"github.com/flanksource/clicky/shutdown"
 	"github.com/flanksource/commons/logger"
 	"github.com/spf13/cobra"
@@ -19,8 +20,9 @@ var (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "repomap",
-	Short: "Repository structure analysis and mapping",
+	SilenceErrors: true,
+	Use:           "repomap",
+	Short:         "Repository structure analysis and mapping",
 	Long: `Repomap analyzes repository structure, classifying files by language,
 scope, and technology. It parses Kubernetes YAML manifests, detects
 version changes, and evaluates configurable severity rules using CEL.
@@ -49,6 +51,9 @@ func init() {
 func main() {
 	defer shutdown.RecoverAndShutdown()
 
+	// Subcommands register in init() across files; wire --interactive
+	// (argument forms) once the tree is complete.
+	extensions.CobraExtensions(rootCmd).Interactive()
 	rootCmd.SetArgs(defaultToScan(os.Args[1:]))
 
 	if err := rootCmd.Execute(); err != nil {

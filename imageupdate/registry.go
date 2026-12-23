@@ -28,13 +28,9 @@ func newRemoteRegistryClient(ctx context.Context, img *ContainerImage, creds Cre
 	if err != nil {
 		return nil, fmt.Errorf("parse repository %s: %w", img.GetFullNameWithoutTag(), err)
 	}
-	user, pass, err := creds.Resolve(ctx, repository.RegistryStr())
+	auth, err := creds.Resolve(ctx, repository.RegistryStr())
 	if err != nil {
 		return nil, err
-	}
-	var auth authn.Authenticator = authn.Anonymous
-	if user != "" || pass != "" {
-		auth = authn.FromConfig(authn.AuthConfig{Username: user, Password: pass})
 	}
 	return &remoteRegistryClient{repository: repository, auth: auth}, nil
 }

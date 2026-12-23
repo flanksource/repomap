@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"time"
@@ -38,6 +39,9 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 	var packageErr error
 	if scanPackages {
 		projects, warnings, packageErr = discoverOffline(absPath, packageManagers)
+		if (packageErr == nil || opts.Recursive && errors.Is(packageErr, ErrNoDependencies)) && (len(packageManagers) == 0 || managerSet(packageManagers)[ManagerGo]) {
+			projects, packageErr = expandGoWorkProjects(absPath, projects, opts.Recursive)
+		}
 		if packageErr != nil && !scanImages {
 			return nil, packageErr
 		}
@@ -114,6 +118,10 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 		warnings = append(warnings, remoteWarnings...)
 	}
 
+	if err := relativizeLocations(roots, scanBaseDir(absPath)); err != nil {
+		return nil, err
+	}
+
 	filteredRoots := make([]*Node, 0, len(roots))
 	for _, root := range roots {
 		if filtered := filterAndPrune(root, opts.Filters, opts.MaxDepth); filtered != nil {
@@ -156,6 +164,15 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 		export.Roots = filteredRoots
 	}
 	return export, nil
+}
+
+// scanBaseDir is the directory Location.File is relative to: the scan path, or
+// its parent when the scan path is a single file.
+func scanBaseDir(absPath string) string {
+	if info, err := os.Stat(absPath); err == nil && !info.IsDir() {
+		return filepath.Dir(absPath)
+	}
+	return absPath
 }
 
 type projectResolution struct {
@@ -275,6 +292,8 @@ func resolveManifest(ctx context.Context, project Project, opts Options) (*Node,
 		return resolveNPMManifest(project)
 	case ManagerPNPM:
 		return resolvePNPMManifest(project)
+	case ManagerActions:
+		return resolveActionsManifest(project)
 	default:
 		return nil, nil, fmt.Errorf("unsupported manager %q", project.Manager)
 	}
@@ -299,7 +318,7 @@ func packageScanManagers(managers []Manager) []Manager {
 	out := make([]Manager, 0, len(managers))
 	for _, manager := range managers {
 		switch manager {
-		case ManagerGo, ManagerMaven, ManagerGradle, ManagerNPM, ManagerPNPM:
+		case ManagerGo, ManagerMaven, ManagerGradle, ManagerNPM, ManagerPNPM, ManagerActions:
 			out = append(out, manager)
 		}
 	}

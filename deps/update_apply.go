@@ -1,73 +1,66 @@
 package deps
 
 import (
-	"context"
 	"fmt"
+	"path/filepath"
+
+	"github.com/flanksource/repomap/deps/internal/npm"
+	"github.com/flanksource/repomap/deps/internal/pnpm"
 )
 
-func applyDependencyUpdate(ctx context.Context, candidate UpdateCandidate, version string, opts UpdateOptions) UpdatePlan {
-	if candidate.Manager == ManagerImage || candidate.Manager == ManagerHelm {
-		return applyImageTargetUpdate(ctx, candidate, version, opts)
-	}
-	plan := planFromCandidate(candidate)
-	plan.NewVersion = version
-	if selectedVersionIsCurrent(candidate.Current, version) {
-		plan.Skipped = "already at selected version"
-		return plan
-	}
-	cmd, err := updateCommand(candidate, version)
-	if err != nil {
-		plan.Skipped = err.Error()
-		return plan
-	}
-	plan.Command = append([]string{cmd.Name}, cmd.Args...)
-	if opts.DryRun {
-		plan.DryRun = true
-		return plan
-	}
-	runner := opts.Runner
-	if runner == nil {
-		runner = ExecRunner{}
-	}
-	if _, err := runner.Run(ctx, cmd); err != nil {
-		plan.Skipped = err.Error()
-		return plan
-	}
-	plan.Written = true
-	stageUpdatePlan(ctx, &plan, candidate, runner)
-	return plan
-}
-
-func stageUpdatePlan(ctx context.Context, plan *UpdatePlan, candidate UpdateCandidate, runner CommandRunner) {
-	staged, err := stageUpdatedFiles(ctx, runner, candidate)
-	plan.Staged = staged
-	if err != nil {
-		plan.StageError = err.Error()
-	}
-}
-
 func updateCommand(candidate UpdateCandidate, version string) (Command, error) {
-	target := candidate.Name + "@" + version
-	switch candidate.Manager {
+	return updateBatchCommand(candidate.Manager, candidate.Dir, candidate.Scope, []string{updateTargetSpec(candidate, version)})
+}
+
+func updateTargetSpec(candidate UpdateCandidate, version string) string {
+	if candidate.alias != nil {
+		version = candidate.alias.Pin(version)
+	}
+	return candidate.Name + "@" + version
+}
+
+// updateBatchCommand builds the single command that updates every target in one
+// manifest. Package managers accept several name@version arguments per
+// invocation, and one run costs far less than one per dependency.
+func updateBatchCommand(manager Manager, dir, scope string, targets []string) (Command, error) {
+	switch manager {
 	case ManagerGo:
-		return Command{Dir: candidate.Dir, Name: "go", Args: []string{"get", target}}, nil
+		return Command{Dir: dir, Name: "go", Args: append([]string{"get"}, targets...)}, nil
 	case ManagerNPM:
 		args := []string{"install", "--package-lock-only", "--ignore-scripts"}
-		if flag := packageSaveFlag(candidate.Scope); flag != "" {
-			args = append(args, flag)
+		workspace, err := npm.Find(dir)
+		if err != nil {
+			return Command{}, err
 		}
-		args = append(args, target)
-		return Command{Dir: candidate.Dir, Name: "npm", Args: args}, nil
+		if workspace != nil && workspace.Root != dir {
+			relative, err := filepath.Rel(workspace.Root, dir)
+			if err != nil {
+				return Command{}, err
+			}
+			args = append(args, "--workspace", filepath.ToSlash(relative))
+			dir = workspace.Root
+		}
+		return Command{Dir: dir, Name: "npm", Args: packageManagerArgs(args, scope, targets)}, nil
 	case ManagerPNPM:
-		args := []string{"add", "--lockfile-only", "--ignore-scripts"}
-		if flag := packageSaveFlag(candidate.Scope); flag != "" {
-			args = append(args, flag)
+		workspace, err := pnpm.Find(dir)
+		if err != nil {
+			return Command{}, err
 		}
-		args = append(args, target)
-		return Command{Dir: candidate.Dir, Name: "pnpm", Args: args}, nil
+		args := []string{"add", "--lockfile-only", "--ignore-scripts"}
+		if workspace != nil && workspace.Root == dir {
+			args = append(args, "--workspace-root")
+		}
+		return Command{Dir: dir, Name: "pnpm", Args: packageManagerArgs(args, scope, targets)}, nil
 	default:
-		return Command{}, fmt.Errorf("package-manager updates do not support manager %q", candidate.Manager)
+		return Command{}, fmt.Errorf("package-manager updates do not support manager %q", manager)
 	}
+}
+
+func packageManagerArgs(args []string, scope string, targets []string) []string {
+	if flag := packageSaveFlag(scope); flag != "" {
+		args = append(args, flag)
+	}
+	return append(args, targets...)
 }
 
 func packageSaveFlag(scope string) string {

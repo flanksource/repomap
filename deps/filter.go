@@ -46,6 +46,7 @@ func nodeMatches(node *Node, filters []string) bool {
 	candidates := []string{
 		node.ID,
 		node.Name,
+		node.PackageName,
 		node.Version,
 		string(node.Manager),
 		node.Scope,
@@ -72,20 +73,28 @@ func flatten(roots []*Node, duplicates map[string]*Duplicate) ([]FlatNode, []Edg
 		if node == nil {
 			return
 		}
-		if _, exists := nodeMap[node.ID]; !exists {
+		if existing, exists := nodeMap[node.ID]; exists {
+			if existing.Location == nil && node.Location != nil {
+				existing.Location = node.Location
+				existing.Direct = existing.Direct || node.Direct
+				nodeMap[node.ID] = existing
+			}
+		} else {
 			nodeMap[node.ID] = FlatNode{
-				ID:       node.ID,
-				Name:     node.Name,
-				Version:  node.Version,
-				Manager:  node.Manager,
-				Scope:    node.Scope,
-				Source:   node.Source,
-				Path:     node.Path,
-				Direct:   node.Direct,
-				Dev:      node.Dev,
-				Optional: node.Optional,
-				Local:    node.Local,
-				Depth:    node.Depth,
+				PackageName: node.PackageName,
+				ID:          node.ID,
+				Name:        node.Name,
+				Version:     node.Version,
+				Manager:     node.Manager,
+				Scope:       node.Scope,
+				Source:      node.Source,
+				Path:        node.Path,
+				Direct:      node.Direct,
+				Dev:         node.Dev,
+				Optional:    node.Optional,
+				Local:       node.Local,
+				Depth:       node.Depth,
+				Location:    node.Location,
 			}
 			stats.ByManager[node.Manager]++
 			if node.Depth > stats.MaxDepth {

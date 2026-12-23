@@ -2,6 +2,7 @@ package deps
 
 import (
 	"encoding/xml"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -67,11 +68,19 @@ func parseMavenPOM(path string) (*Node, error) {
 	root := NewNode(ManagerMaven, group+":"+pom.ArtifactID, resolveProperty(version, props))
 	root.Path = path
 	root.Source = "pom.xml"
-	for _, dep := range pom.Dependencies {
+	locations, err := pomDependencyLocations(path, data)
+	if err != nil {
+		return nil, err
+	}
+	if len(locations) != len(pom.Dependencies) {
+		return nil, fmt.Errorf("%s: located %d dependency elements but parsed %d", path, len(locations), len(pom.Dependencies))
+	}
+	for i, dep := range pom.Dependencies {
 		name := resolveProperty(dep.GroupID, props) + ":" + resolveProperty(dep.ArtifactID, props)
 		child := NewNode(ManagerMaven, name, resolveProperty(dep.Version, props))
 		child.Depth = 1
 		child.Direct = true
+		child.Location = locations[i]
 		child.Scope = firstNonEmpty(dep.Scope, "compile")
 		child.Optional = strings.EqualFold(strings.TrimSpace(dep.Optional), "true")
 		root.Children = append(root.Children, child)

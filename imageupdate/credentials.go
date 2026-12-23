@@ -9,11 +9,10 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 )
 
-// CredentialResolver resolves a username/password for a registry host from the
-// local environment (Docker config + credential helpers). An empty user and
-// password means anonymous access, which is correct for public registries.
+// CredentialResolver resolves Docker credentials, including identity and registry
+// tokens, without reducing credential-helper results to a username/password.
 type CredentialResolver interface {
-	Resolve(ctx context.Context, host string) (user, pass string, err error)
+	Resolve(ctx context.Context, host string) (authn.Authenticator, error)
 }
 
 // KeychainResolver resolves credentials via go-containerregistry's keychain,
@@ -28,30 +27,24 @@ func NewKeychainResolver() *KeychainResolver {
 	return &KeychainResolver{keychain: authn.DefaultKeychain}
 }
 
-// Resolve returns the username/password the keychain holds for host. Unknown
-// hosts resolve to anonymous (empty user/pass, nil error) so public access is
-// unaffected.
-func (r *KeychainResolver) Resolve(ctx context.Context, host string) (string, string, error) {
+// Resolve preserves the keychain's authenticator. Unknown hosts use anonymous access.
+func (r *KeychainResolver) Resolve(ctx context.Context, host string) (authn.Authenticator, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	host = registryHost(host)
 	if host == "" {
-		return "", "", nil
+		return authn.Anonymous, nil
 	}
 	reg, err := name.NewRegistry(host)
 	if err != nil {
-		return "", "", fmt.Errorf("invalid registry host %q: %w", host, err)
+		return nil, fmt.Errorf("invalid registry host %q: %w", host, err)
 	}
-	authenticator, err := r.keychain.Resolve(reg)
+	authenticator, err := authn.Resolve(ctx, r.keychain, reg)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve credentials for %q: %w", host, err)
+		return nil, fmt.Errorf("resolve credentials for %q: %w", host, err)
 	}
-	cfg, err := authenticator.Authorization()
-	if err != nil {
-		return "", "", fmt.Errorf("authorization for %q: %w", host, err)
-	}
-	if cfg == nil {
-		return "", "", nil
-	}
-	return cfg.Username, cfg.Password, nil
+	return authenticator, nil
 }
 
 // registryHost normalises a registry reference to a bare host: it strips any

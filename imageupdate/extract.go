@@ -70,7 +70,7 @@ func forEachResourceDoc(content string, fn func(resourceDoc)) error {
 		if !kubernetes.IsKubernetesResource(m) {
 			continue
 		}
-		ref := kubernetes.ExtractKubernetesRef(kubernetes.YAMLDocument{StartLine: d.StartLine, Content: m})
+		ref := kubernetes.ExtractKubernetesRef(kubernetes.YAMLDocument{StartLine: d.StartLine, EndLine: d.EndLine, Content: m})
 		astFile, err := parser.ParseBytes([]byte(docText(content, d)), 0)
 		if err != nil || len(astFile.Docs) == 0 {
 			continue

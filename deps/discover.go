@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,7 +11,10 @@ import (
 	"strings"
 )
 
+var ErrNoDependencies = errors.New("no supported dependency manifests or candidates")
+
 var ignoredDirs = map[string]bool{
+	".tmp":         true,
 	".git":         true,
 	".gradle":      true,
 	"build":        true,
@@ -38,7 +42,9 @@ func discover(root string, managers []Manager, useGit bool) ([]Project, []Warnin
 	if err != nil {
 		return nil, nil, err
 	}
+	singleFile := ""
 	if !info.IsDir() {
+		singleFile = absRoot
 		absRoot = filepath.Dir(absRoot)
 	}
 
@@ -50,7 +56,10 @@ func discover(root string, managers []Manager, useGit bool) ([]Project, []Warnin
 	byDir := map[string]map[string]string{}
 	for _, path := range files {
 		name := filepath.Base(path)
-		manager := managerForManifest(name)
+		manager := managerForManifest(path)
+		if manager == ManagerActions && singleFile != "" && path != singleFile {
+			continue
+		}
 		if manager == "" {
 			continue
 		}
@@ -67,9 +76,9 @@ func discover(root string, managers []Manager, useGit bool) ([]Project, []Warnin
 	var projects []Project
 	var warnings []Warning
 	for dir, files := range byDir {
-		if path := files["go.work"]; path != "" {
+		if path := files["go.mod"]; path != "" {
 			projects = append(projects, Project{Manager: ManagerGo, Dir: dir, File: path, Name: filepath.Base(dir)})
-		} else if path := files["go.mod"]; path != "" {
+		} else if path := files["go.work"]; path != "" {
 			projects = append(projects, Project{Manager: ManagerGo, Dir: dir, File: path, Name: filepath.Base(dir)})
 		}
 		if path := files["pom.xml"]; path != "" {
@@ -106,16 +115,24 @@ func discover(root string, managers []Manager, useGit bool) ([]Project, []Warnin
 		} else if path := files["package.json"]; path != "" && (len(selected) == 0 || selected[ManagerNPM]) {
 			projects = append(projects, Project{Manager: ManagerNPM, Dir: dir, File: path, Name: filepath.Base(dir)})
 		}
+		for _, path := range files {
+			if managerForManifest(path) == ManagerActions {
+				projects = append(projects, Project{Manager: ManagerActions, Dir: dir, File: path, Name: filepath.Base(path)})
+			}
+		}
 	}
 
 	sort.Slice(projects, func(i, j int) bool {
 		if projects[i].Dir != projects[j].Dir {
 			return projects[i].Dir < projects[j].Dir
 		}
-		return projects[i].Manager < projects[j].Manager
+		if projects[i].Manager != projects[j].Manager {
+			return projects[i].Manager < projects[j].Manager
+		}
+		return projects[i].File < projects[j].File
 	})
 	if len(projects) == 0 {
-		return nil, warnings, fmt.Errorf("no supported dependency manifests found under %s", absRoot)
+		return nil, warnings, fmt.Errorf("%w found under %s", ErrNoDependencies, absRoot)
 	}
 	return projects, warnings, nil
 }
@@ -140,8 +157,7 @@ func gitManifestFiles(root string) ([]string, bool) {
 		if rel == "" {
 			continue
 		}
-		name := filepath.Base(filepath.FromSlash(rel))
-		if managerForManifest(name) == "" {
+		if managerForManifest(filepath.Join(root, filepath.FromSlash(rel))) == "" {
 			continue
 		}
 		files = append(files, filepath.Join(root, filepath.FromSlash(rel)))
@@ -162,8 +178,7 @@ func walkManifestFiles(root string) ([]string, error) {
 			}
 			return nil
 		}
-		name := d.Name()
-		manager := managerForManifest(name)
+		manager := managerForManifest(path)
 		if manager == "" {
 			return nil
 		}
@@ -177,7 +192,14 @@ func walkManifestFiles(root string) ([]string, error) {
 	return files, nil
 }
 
-func managerForManifest(name string) Manager {
+func managerForManifest(path string) Manager {
+	name := filepath.Base(path)
+	if isDockerfileName(name) {
+		return ManagerImage
+	}
+	if name == "action.yml" || name == "action.yaml" || (filepath.Base(filepath.Dir(path)) == "workflows" && filepath.Base(filepath.Dir(filepath.Dir(path))) == ".github" && (strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml"))) {
+		return ManagerActions
+	}
 	switch strings.ToLower(name) {
 	case "go.mod", "go.work":
 		return ManagerGo

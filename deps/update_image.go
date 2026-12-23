@@ -24,6 +24,10 @@ func discoverImageUpdateCandidates(root string, managers []Manager, filter Disco
 	targets := imageupdate.Filter(res.Targets, filter.Matcher, filter.ImagePatterns, filter.ChartPatterns)
 
 	var out []UpdateCandidate
+	for _, failure := range res.Failures {
+		file := filepath.Join(conf.RepoPath(), filepath.FromSlash(failure.File))
+		out = append(out, UpdateCandidate{Manager: managers[0], Name: filepath.Base(file), File: file, Dir: conf.RepoPath(), Scope: "discovery", discoveryError: failure.Message})
+	}
 	for _, target := range targets {
 		manager := managerForUpdateTarget(target)
 		if manager == "" || !selected[manager] {
@@ -110,6 +114,7 @@ func stripImageVersion(value string) string {
 }
 
 func imageVersionOnly(value string) string {
+	value, _, _ = strings.Cut(value, "@")
 	if i := imageTagSeparator(value); i >= 0 {
 		version := value[i+1:]
 		if at := strings.Index(version, "@"); at >= 0 {
@@ -164,7 +169,7 @@ func applyImageTargetUpdate(ctx context.Context, candidate UpdateCandidate, vers
 		return plan
 	}
 	if candidate.Target == nil {
-		plan.Skipped = "missing image or Helm target metadata"
+		plan.Error = "missing image or Helm target metadata"
 		return plan
 	}
 	resolver := opts.ImageResolver
@@ -176,10 +181,22 @@ func applyImageTargetUpdate(ctx context.Context, candidate UpdateCandidate, vers
 	if target.Kind == imageupdate.TargetImage {
 		resolved, err := resolver.NewImageValue(ctx, target, version)
 		if err != nil {
-			plan.Skipped = err.Error()
+			plan.Error = err.Error()
 			return plan
 		}
 		newValue = resolved
+		if candidate.ImageSecurity != nil {
+			if candidate.ImageSecurity.After.Reference != resolved {
+				plan.Error = "image selection differs from scanned target"
+				return plan
+			}
+			_, digest, ok := strings.Cut(candidate.ImageSecurity.After.DigestReference, "@")
+			if !ok {
+				plan.Error = "scanned image has no digest"
+				return plan
+			}
+			newValue = strings.Split(resolved, "@")[0] + "@" + digest
+		}
 	}
 	if newValue == target.CurrentValue {
 		plan.Skipped = "already at selected version"
@@ -187,12 +204,9 @@ func applyImageTargetUpdate(ctx context.Context, candidate UpdateCandidate, vers
 	}
 	absFile := filepath.Join(candidate.Dir, filepath.FromSlash(target.File))
 	if _, err := imageupdate.ApplyEdit(absFile, target, newValue, opts.DryRun); err != nil {
-		plan.Skipped = err.Error()
+		plan.Error = err.Error()
 		return plan
 	}
 	plan.Written = !opts.DryRun
-	if plan.Written {
-		stageUpdatePlan(ctx, &plan, candidate, opts.Runner)
-	}
 	return plan
 }
