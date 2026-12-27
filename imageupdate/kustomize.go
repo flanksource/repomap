@@ -3,8 +3,6 @@ package imageupdate
 import (
 	"path"
 	"strings"
-
-	"github.com/flanksource/repomap/kubernetes"
 )
 
 // KustomizeNode is one kustomization.yaml (kustomize) or a Flux Kustomization
@@ -34,17 +32,21 @@ func isKustomizationFile(file string) bool {
 // BuildKustomizeTree parses every file's kustomize/Flux topology. files maps
 // repo-relative POSIX paths to their content.
 func BuildKustomizeTree(files map[string]string) *KustomizeTree {
+	parsed := make(map[string]*manifest, len(files))
+	for file, content := range files {
+		parsed[file] = parseManifest(content)
+	}
+	return buildKustomizeTree(parsed)
+}
+
+func buildKustomizeTree(files map[string]*manifest) *KustomizeTree {
 	kt := &KustomizeTree{
 		byDir:     map[string]*KustomizeNode{},
 		parentsOf: map[string][]*KustomizeNode{},
 	}
 
-	for file, content := range files {
-		docs, err := kubernetes.ParseYAMLDocuments(content)
-		if err != nil {
-			continue
-		}
-		for _, doc := range docs {
+	for file, parsed := range files {
+		for _, doc := range parsed.docs {
 			if node := nodeFromDoc(file, doc.Content); node != nil {
 				kt.add(node)
 			}

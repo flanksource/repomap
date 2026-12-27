@@ -69,16 +69,22 @@ func (idx *SourceIndex) effectiveNamespace(file, rawNS string) string {
 // also pin a version) — under both their raw and effective (tree-derived)
 // namespace, with a name bucket for cross-namespace fallback.
 func (idx *SourceIndex) IndexSources(file, content string) error {
-	return forEachResourceDoc(content, func(d resourceDoc) {
+	parsed := parseManifest(content)
+	idx.indexSources(file, parsed)
+	return parsed.wrapErr(file)
+}
+
+func (idx *SourceIndex) indexSources(file string, parsed *manifest) {
+	for _, d := range parsed.resources() {
 		switch d.ref.Kind {
 		case "HelmRepository":
 			idx.indexHelmRepository(file, d.ref, d.m)
 		case "OCIRepository":
-			idx.indexOCIRepository(file, d.ref, d.m, d.ast, d.offset)
+			idx.indexOCIRepository(file, d)
 		case "HelmChart":
-			idx.indexHelmChart(file, d.ref, d.m, d.ast, d.offset)
+			idx.indexHelmChart(file, d)
 		}
-	})
+	}
 }
 
 func (idx *SourceIndex) indexHelmRepository(file string, ref kubernetes.KubernetesRef, m map[string]interface{}) {

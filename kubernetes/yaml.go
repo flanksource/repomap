@@ -1,6 +1,8 @@
 package kubernetes
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -12,14 +14,27 @@ func IsYaml(path string) bool {
 	return ext == ".yaml" || ext == ".yml"
 }
 
-type documentBoundary struct {
-	content   string
-	startLine int
-	endLine   int
+// RawDocument is the source text of one document and its 1-based line range.
+type RawDocument struct {
+	Text      string
+	StartLine int
+	EndLine   int
 }
 
-func splitYAMLDocuments(content string) []documentBoundary {
-	var boundaries []documentBoundary
+// isDocumentSeparator reports whether line starts a new document. An indented
+// "---" is content, such as a manifest embedded in a ConfigMap.
+func isDocumentSeparator(line string) bool {
+	rest, found := strings.CutPrefix(line, "---")
+	if !found {
+		return false
+	}
+	text := strings.TrimSpace(rest)
+	return text == "" || (rest != strings.TrimLeft(rest, " \t") && strings.HasPrefix(text, "#"))
+}
+
+// SplitDocuments splits a YAML stream into its documents without parsing them.
+func SplitDocuments(content string) []RawDocument {
+	var boundaries []RawDocument
 	lines := strings.Split(content, "\n")
 
 	var currentDoc []string
@@ -27,14 +42,13 @@ func splitYAMLDocuments(content string) []documentBoundary {
 
 	for i, line := range lines {
 		lineNum := i + 1
-		trimmed := strings.TrimSpace(line)
 
-		if trimmed == "---" {
+		if isDocumentSeparator(line) {
 			if len(currentDoc) > 0 {
-				boundaries = append(boundaries, documentBoundary{
-					content:   strings.Join(currentDoc, "\n"),
-					startLine: docStartLine,
-					endLine:   i,
+				boundaries = append(boundaries, RawDocument{
+					Text:      strings.Join(currentDoc, "\n"),
+					StartLine: docStartLine,
+					EndLine:   i,
 				})
 			}
 			currentDoc = []string{}
@@ -45,37 +59,59 @@ func splitYAMLDocuments(content string) []documentBoundary {
 	}
 
 	if len(currentDoc) > 0 {
-		boundaries = append(boundaries, documentBoundary{
-			content:   strings.Join(currentDoc, "\n"),
-			startLine: docStartLine,
-			endLine:   len(lines),
+		boundaries = append(boundaries, RawDocument{
+			Text:      strings.Join(currentDoc, "\n"),
+			StartLine: docStartLine,
+			EndLine:   len(lines),
 		})
 	}
 
 	return boundaries
 }
 
+// DocumentError is a document that is not valid YAML. StartLine is its first
+// line in the file.
+type DocumentError struct {
+	StartLine int
+	Err       error
+}
+
+func (e *DocumentError) Error() string {
+	return fmt.Sprintf("document at line %d is not valid YAML: %v", e.StartLine, e.Err)
+}
+
+func (e *DocumentError) Unwrap() error { return e.Err }
+
+// ParseYAMLDocuments returns every mapping document in content. Documents that
+// are not valid YAML are joined into the error as DocumentErrors, alongside the
+// documents that did parse. Empty documents and valid documents that are not
+// mappings (such as a JSON patch list) are not resources and are left out.
 func ParseYAMLDocuments(content string) ([]YAMLDocument, error) {
-	boundaries := splitYAMLDocuments(content)
+	boundaries := SplitDocuments(content)
 	var documents []YAMLDocument
+	var invalid []error
 
 	for _, boundary := range boundaries {
 		var doc map[string]interface{}
-		err := yaml.Unmarshal([]byte(boundary.content), &doc)
+		err := yaml.Unmarshal([]byte(boundary.Text), &doc)
 		if err != nil {
+			var other any
+			if yaml.Unmarshal([]byte(boundary.Text), &other) != nil {
+				invalid = append(invalid, &DocumentError{StartLine: boundary.StartLine, Err: err})
+			}
 			continue
 		}
 		if doc == nil {
 			continue
 		}
 		documents = append(documents, YAMLDocument{
-			StartLine: boundary.startLine,
-			EndLine:   boundary.endLine,
+			StartLine: boundary.StartLine,
+			EndLine:   boundary.EndLine,
 			Content:   doc,
 		})
 	}
 
-	return documents, nil
+	return documents, errors.Join(invalid...)
 }
 
 func IsKubernetesResource(doc map[string]interface{}) bool {
@@ -125,11 +161,10 @@ func ExtractKubernetesRef(doc YAMLDocument) KubernetesRef {
 	return ref
 }
 
+// ExtractKubernetesRefsFromContent returns the refs of every resource that
+// parsed, together with the error describing the documents that did not.
 func ExtractKubernetesRefsFromContent(content string) ([]KubernetesRef, error) {
 	documents, err := ParseYAMLDocuments(content)
-	if err != nil {
-		return nil, err
-	}
 
 	var refs []KubernetesRef
 	for _, doc := range documents {
@@ -140,5 +175,5 @@ func ExtractKubernetesRefsFromContent(content string) ([]KubernetesRef, error) {
 		refs = append(refs, ref)
 	}
 
-	return refs, nil
+	return refs, err
 }

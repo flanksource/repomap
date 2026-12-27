@@ -39,6 +39,7 @@ type UpdateTarget struct {
 
 	// Chart fields are set when Kind == TargetChart.
 	ChartName          string `json:"chart,omitempty"`
+	ChartLine          int    `json:"chart_line,omitempty"`
 	SourceRefName      string `json:"source_ref,omitempty"`
 	SourceRefNamespace string `json:"source_ref_namespace,omitempty"`
 	RepoURL            string `json:"repo_url,omitempty"`
@@ -58,4 +59,13 @@ type UpdateTarget struct {
 	// manifests). When set, RepoURL is empty and version resolution must surface
 	// this actionable message instead of querying an empty URL.
 	SourceErr string `json:"source_error,omitempty"`
+}
+
+// Anchor returns the line and text that locate the target in File: the version
+// value, or the chart name of a HelmRelease that sets no version.
+func (t UpdateTarget) Anchor() (line int, text string) {
+	if t.CurrentValue == "" && t.ChartLine > 0 {
+		return t.ChartLine, t.ChartName
+	}
+	return t.FieldLine, t.CurrentValue
 }

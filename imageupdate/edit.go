@@ -34,6 +34,9 @@ func Edit(content string, t UpdateTarget, newValue string) (EditResult, error) {
 		return editDockerfile(content, t, newValue)
 	}
 	lines := strings.Split(content, "\n")
+	if t.UnresolvedReason != "" {
+		return EditResult{}, fmt.Errorf("%s: cannot edit: %s", t.File, t.UnresolvedReason)
+	}
 	if t.FieldLine < 1 || t.FieldLine > len(lines) {
 		return EditResult{}, fmt.Errorf("%s: field line %d out of range (1..%d)", t.File, t.FieldLine, len(lines))
 	}
