@@ -27,6 +27,9 @@ type FactsOptions struct {
 	// for tests; Security/Check are forced by Facts.
 	Update UpdateOptions
 	Scan   Options
+	// References lists the Kubernetes references of the repository at root.
+	// It is a hook because rendering what is deployed is not a dependency concern.
+	References func(ctx context.Context, root string) ([]FactReference, error)
 }
 
 // FactSet is everything `repomap uir` publishes for one repository.
@@ -37,6 +40,7 @@ type FactSet struct {
 	Dependencies    []FactDependency `json:"dependencies"`
 	Edges           []Edge           `json:"edges,omitempty"`
 	Resources       []FactResource   `json:"resources,omitempty"`
+	References      []FactReference  `json:"references,omitempty"`
 	SecurityUpdates []FactSecurity   `json:"security_updates,omitempty"`
 	Warnings        []Warning        `json:"warnings,omitempty"`
 }
@@ -73,6 +77,19 @@ type FactResource struct {
 	Ref        kubernetes.KubernetesRef `json:"ref"`
 	Location   Location                 `json:"location"`
 	Containers []FactContainer          `json:"containers,omitempty"`
+}
+
+// FactReference is one Kubernetes object naming another on the same cluster.
+type FactReference struct {
+	// Kind is the relationship, such as k8s.uses_config.
+	Kind    string       `json:"kind"`
+	Cluster string       `json:"cluster"`
+	From    FactResource `json:"from"`
+	// To is Kind/namespace/name, and Target where it is declared, if it is.
+	To     string        `json:"to"`
+	Target *FactResource `json:"target,omitempty"`
+	// Missing is set when nothing deployed to the cluster provides To.
+	Missing bool `json:"missing,omitempty"`
 }
 
 type FactContainer struct {
@@ -138,6 +155,11 @@ func Facts(ctx context.Context, path string, opts FactsOptions) (*FactSet, error
 			return nil, err
 		}
 	}
+	if opts.References != nil {
+		if facts.References, err = opts.References(ctx, root.Dir); err != nil {
+			return nil, err
+		}
+	}
 	if opts.Security {
 		if facts.SecurityUpdates, err = factSecurity(ctx, abs, opts, facts.Dependencies, paths); err != nil {
 			return nil, err
@@ -161,6 +183,12 @@ func factFiles(facts *FactSet) map[string]bool {
 		files[resource.Location.File] = true
 		for _, container := range resource.Containers {
 			files[container.Location.File] = true
+		}
+	}
+	for _, reference := range facts.References {
+		files[reference.From.Location.File] = true
+		if reference.Target != nil {
+			files[reference.Target.Location.File] = true
 		}
 	}
 	for _, update := range facts.SecurityUpdates {

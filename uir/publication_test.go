@@ -122,6 +122,36 @@ var _ = Describe("Publication", func() {
 		}))
 	})
 
+	It("publishes references by what provides them, reusing the resource's symbol", func() {
+		facts := factSet()
+		deployment := facts.Resources[0]
+		deployment.Containers = nil
+		reference := func(kind, to string, target *deps.FactResource, missing bool) deps.FactReference {
+			return deps.FactReference{Kind: kind, Cluster: "prod", From: deployment, To: to, Target: target, Missing: missing}
+		}
+		facts.References = []deps.FactReference{
+			reference(RelUsesConfig, "Secret/shop/gone", nil, true),
+			reference(RelUsesConfig, "ConfigMap/shop/generated", nil, false),
+			reference(RelSelects, "Deployment/shop/web", &deployment, false),
+		}
+		publication, err := Publication(facts, sources())
+		Expect(err).NotTo(HaveOccurred())
+		got := map[string]string{}
+		for _, document := range publication.Documents {
+			for _, relationship := range document.Content.Relationships {
+				if relationship.Props != nil {
+					Expect(relationship.Props).To(Equal(map[string]any{"cluster": "prod", "to": relationship.Reference}))
+					got[relationship.Kind+" "+relationship.Reference] = fmt.Sprintf("%s %d line %d", relationship.Resolution, len(relationship.Targets), relationship.Evidence.Range[0])
+				}
+			}
+		}
+		Expect(got).To(Equal(map[string]string{
+			"k8s.uses_config Secret/shop/gone":         "unresolved 0 line 1",
+			"k8s.uses_config ConfigMap/shop/generated": "dynamic 0 line 1",
+			"k8s.selects Deployment/shop/web":          "static 1 line 1",
+		}))
+	})
+
 	It("is deterministic", func() {
 		first, err := Publication(factSet(), sources())
 		Expect(err).NotTo(HaveOccurred())

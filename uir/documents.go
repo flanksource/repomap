@@ -120,7 +120,7 @@ func (b *builder) relationships(file string, declared map[string]DocumentSymbol)
 	for _, r := range hosted {
 		host := declared[r.host.id]
 		relationship := DocumentRelationship{
-			Source: r.source.id, Targets: []string{}, Reference: r.reference, Kind: r.kind, Resolution: r.resolution,
+			Source: r.source.id, Targets: []string{}, Reference: r.reference, Kind: r.kind, Props: r.props, Resolution: r.resolution,
 			Evidence: RelationshipEvidence{Range: host.Name, Bytes: host.NameBytes, Text: r.host.identity.Name},
 		}
 		if r.target != nil {
@@ -132,7 +132,7 @@ func (b *builder) relationships(file string, declared map[string]DocumentSymbol)
 }
 
 func (r relation) sortKey() string {
-	key := []string{r.kind, r.source.identity.Name, r.source.identity.Discriminator, r.reference}
+	key := []string{r.kind, r.source.identity.Name, r.source.identity.Discriminator, r.reference, fmt.Sprint(r.props)}
 	if r.target != nil {
 		key = append(key, r.target.identity.Name, r.target.identity.Discriminator)
 	}

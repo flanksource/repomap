@@ -32,6 +32,7 @@ type relation struct {
 	target     *symbol
 	reference  string
 	resolution string
+	props      map[string]any
 	host       *symbol
 }
 
@@ -39,6 +40,7 @@ type builder struct {
 	rootKey   string
 	symbols   map[string]*symbol
 	deps      map[string]*symbol
+	resources map[string]*symbol // by file and line
 	relations []relation
 	advisors  map[string]int64
 }
@@ -62,7 +64,7 @@ func Publication(facts *deps.FactSet, sources map[string][]byte) (PublicationPay
 	if err := verifyManifests(facts.Manifests, sources); err != nil {
 		return PublicationPayload{}, err
 	}
-	b := &builder{rootKey: "repomap:" + facts.Root.Dir, symbols: map[string]*symbol{}, deps: map[string]*symbol{}, advisors: map[string]int64{}}
+	b := &builder{rootKey: "repomap:" + facts.Root.Dir, symbols: map[string]*symbol{}, deps: map[string]*symbol{}, resources: map[string]*symbol{}, advisors: map[string]int64{}}
 	if err := b.collect(facts); err != nil {
 		return PublicationPayload{}, err
 	}
@@ -88,6 +90,7 @@ func (b *builder) collect(facts *deps.FactSet) error {
 		func() error { return b.addDependencies(facts.Dependencies) },
 		func() error { return b.addSecurity(facts.SecurityUpdates) },
 		func() error { return b.addResources(facts.Resources) },
+		func() error { return b.addReferences(facts.References) },
 		func() error { return b.addEdges(facts.Edges) },
 	}
 	for _, step := range steps {

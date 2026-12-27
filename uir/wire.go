@@ -55,8 +55,9 @@ type KindDeclaration struct {
 }
 
 type RelationshipKind struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
+	Name   string          `json:"name"`
+	Type   string          `json:"type"`
+	Schema json.RawMessage `json:"schema,omitempty"`
 }
 
 type PublishedSymbol struct {
@@ -112,6 +113,7 @@ type DocumentRelationship struct {
 	Targets    []string             `json:"targets"`
 	Reference  string               `json:"reference,omitempty"`
 	Kind       string               `json:"kind"`
+	Props      map[string]any       `json:"props,omitempty"`
 	Resolution string               `json:"resolution"`
 	Evidence   RelationshipEvidence `json:"evidence"`
 }
