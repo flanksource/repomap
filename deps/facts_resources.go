@@ -10,6 +10,7 @@ import (
 
 	"github.com/flanksource/repomap"
 	"github.com/flanksource/repomap/imageupdate"
+	"github.com/flanksource/repomap/kubernetes"
 )
 
 func sha256File(path string) (string, error) {
@@ -87,15 +88,19 @@ func repoFile(repoPath, rel string, cache map[string][]byte) ([]byte, error) {
 }
 
 func newFactResource(target imageupdate.UpdateTarget, data []byte) (*FactResource, error) {
-	ref := target.Ref
+	return NewFactResource(target.File, target.Ref, data)
+}
+
+// NewFactResource locates ref, whose lines are set, in the content of file.
+func NewFactResource(file string, ref kubernetes.KubernetesRef, data []byte) (*FactResource, error) {
 	if ref.StartLine < 1 || ref.EndLine < ref.StartLine {
-		return nil, fmt.Errorf("%s: %s/%s has no line range (%d-%d)", target.File, ref.Kind, ref.Name, ref.StartLine, ref.EndLine)
+		return nil, fmt.Errorf("%s: %s/%s has no line range (%d-%d)", file, ref.Kind, ref.Name, ref.StartLine, ref.EndLine)
 	}
 	lines := bytes.Split(data, []byte{'\n'})
 	for ref.EndLine > ref.StartLine && ref.EndLine <= len(lines) && len(bytes.TrimSpace(lines[ref.EndLine-1])) == 0 {
 		ref.EndLine--
 	}
-	loc, err := wholeLinesLocation(target.File, data, ref.StartLine, ref.EndLine)
+	loc, err := wholeLinesLocation(file, data, ref.StartLine, ref.EndLine)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +117,7 @@ func addFactContainer(resource *FactResource, target imageupdate.UpdateTarget, d
 			return nil
 		}
 	}
-	loc, err := lineNeedleLocation(target.File, data, target.FieldLine, target.CurrentValue)
+	loc, err := anchorLocation(target.File, data, target)
 	if err != nil {
 		return err
 	}

@@ -42,17 +42,18 @@ type DiscoverResult struct {
 // exact file path); sources are indexed repo-wide regardless of scope so a
 // HelmRelease under the scope can resolve a source defined elsewhere.
 func DiscoverTargets(contents map[string]string, scope string) DiscoverResult {
-	tree := BuildKustomizeTree(contents)
-	idx := NewSourceIndex(tree)
-
 	files := make([]string, 0, len(contents))
-	for f := range contents {
+	manifests := make(map[string]*manifest, len(contents))
+	for f, content := range contents {
 		files = append(files, f)
+		manifests[f] = parseManifest(content)
 	}
+	tree := buildKustomizeTree(manifests)
+	idx := NewSourceIndex(tree)
 	sort.Strings(files)
 
 	for _, f := range files {
-		_ = idx.IndexSources(f, contents[f])
+		idx.indexSources(f, manifests[f])
 	}
 
 	var targets []UpdateTarget
@@ -62,11 +63,10 @@ func DiscoverTargets(contents map[string]string, scope string) DiscoverResult {
 		if !inScanScope(f, scope) {
 			continue
 		}
-		fileTargets, err := ExtractTargets(f, contents[f])
-		if err != nil {
+		if err := manifests[f].err; err != nil {
 			failures = append(failures, TargetWarning{File: f, Message: err.Error()})
-			continue
 		}
+		fileTargets := extractTargets(f, manifests[f])
 		for i := range fileTargets {
 			t := fileTargets[i]
 			if effNS := tree.EffectiveNamespace(t.File); effNS != "" {

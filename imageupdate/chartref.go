@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/goccy/go-yaml/ast"
-
 	"github.com/flanksource/repomap/kubernetes"
 )
 
@@ -55,8 +53,8 @@ func extractChartRef(file string, ref kubernetes.KubernetesRef, chartRef map[str
 	}, true
 }
 
-func (idx *SourceIndex) indexOCIRepository(file string, ref kubernetes.KubernetesRef, m map[string]interface{}, doc *ast.DocumentNode, offset int) {
-	spec, _ := m["spec"].(map[string]interface{})
+func (idx *SourceIndex) indexOCIRepository(file string, d resourceDoc) {
+	spec, _ := d.m["spec"].(map[string]interface{})
 	url, _ := spec["url"].(string)
 	if url == "" {
 		return
@@ -76,12 +74,12 @@ func (idx *SourceIndex) indexOCIRepository(file string, ref kubernetes.Kubernete
 	if refSpec, ok := spec["ref"].(map[string]interface{}); ok {
 		src.version, _ = refSpec["tag"].(string)
 	}
-	src.versionLine = valueLine(doc, src.versionPath, offset)
-	idx.addChartSource(file, ref, src)
+	src.versionLine = d.valueLines(src.versionPath)[0]
+	idx.addChartSource(file, d.ref, src)
 }
 
-func (idx *SourceIndex) indexHelmChart(file string, ref kubernetes.KubernetesRef, m map[string]interface{}, doc *ast.DocumentNode, offset int) {
-	spec, _ := m["spec"].(map[string]interface{})
+func (idx *SourceIndex) indexHelmChart(file string, d resourceDoc) {
+	spec, _ := d.m["spec"].(map[string]interface{})
 	if spec == nil {
 		return
 	}
@@ -96,8 +94,8 @@ func (idx *SourceIndex) indexHelmChart(file string, ref kubernetes.KubernetesRef
 		src.srcRefName, _ = sr["name"].(string)
 		src.srcRefNamespace, _ = sr["namespace"].(string)
 	}
-	src.versionLine = valueLine(doc, src.versionPath, offset)
-	idx.addChartSource(file, ref, src)
+	src.versionLine = d.valueLines(src.versionPath)[0]
+	idx.addChartSource(file, d.ref, src)
 }
 
 func (idx *SourceIndex) addChartSource(file string, ref kubernetes.KubernetesRef, src chartSource) {

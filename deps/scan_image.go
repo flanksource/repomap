@@ -31,6 +31,9 @@ func discoverImageDependencyRoots(root string, managers []Manager, matcher repom
 	for _, w := range res.Warnings {
 		warnings = append(warnings, Warning{Manager: ManagerHelm, Project: w.File, Message: w.Message})
 	}
+	for _, failure := range res.Failures {
+		warnings = append(warnings, Warning{Manager: ManagerImage, Project: failure.File, Message: failure.Message})
+	}
 	for _, target := range targets {
 		manager := managerForUpdateTarget(target)
 		if manager == "" || (len(selected) > 0 && !selected[manager]) {
@@ -71,14 +74,14 @@ func imageDependencyRoot(manager Manager, name, path string, children []*Node) *
 }
 
 // nodeForImageTarget builds the dependency node for target. Its Location is the
-// CurrentValue text on target.FieldLine; the absolute file path is repoPath/target.File.
+// anchor text of target; the absolute file path is repoPath/target.File.
 func nodeForImageTarget(repoPath string, target imageupdate.UpdateTarget, manager Manager) (*Node, error) {
 	abs := filepath.Join(repoPath, filepath.FromSlash(target.File))
 	data, err := os.ReadFile(abs)
 	if err != nil {
 		return nil, err
 	}
-	location, err := lineNeedleLocation(abs, data, target.FieldLine, target.CurrentValue)
+	location, err := anchorLocation(abs, data, target)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +97,11 @@ func nodeForImageTarget(repoPath string, target imageupdate.UpdateTarget, manage
 	node.setProp(propResource, target.Ref.Name)
 	node.setProp(propContainer, target.ContainerName)
 	return node, nil
+}
+
+func anchorLocation(file string, data []byte, target imageupdate.UpdateTarget) (*Location, error) {
+	line, text := target.Anchor()
+	return lineNeedleLocation(file, data, line, text)
 }
 
 func imageTargetSource(target imageupdate.UpdateTarget) string {

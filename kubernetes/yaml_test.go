@@ -1,6 +1,9 @@
 package kubernetes
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestIsYaml(t *testing.T) {
 	tests := []struct {
@@ -122,5 +125,32 @@ func TestAnalyzeVersionChange(t *testing.T) {
 			t.Errorf("AnalyzeVersionChange(%q, %q).ChangeType = %q, want %q",
 				tt.oldVer, tt.newVer, vc.ChangeType, tt.expected)
 		}
+	}
+}
+
+func TestParseYAMLDocumentsReportsInvalidDocuments(t *testing.T) {
+	docs, err := ParseYAMLDocuments("kind: A\n---\nkind: {broken\n---\n# only a comment\n---\n- op: replace\n---\nkind: B\n")
+	if len(docs) != 2 || docs[0].Content["kind"] != "A" || docs[1].Content["kind"] != "B" {
+		t.Fatalf("valid documents = %+v, want A and B", docs)
+	}
+	var invalid *DocumentError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("error = %v, want a DocumentError", err)
+	}
+	if invalid.StartLine != 3 {
+		t.Errorf("start line = %d, want 3", invalid.StartLine)
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); !ok || len(joined.Unwrap()) != 1 {
+		t.Errorf("error = %v, want only the broken document reported", err)
+	}
+}
+
+func TestSplitDocumentsKeepsIndentedSeparators(t *testing.T) {
+	docs, err := ParseYAMLDocuments("kind: ConfigMap\ndata:\n  a: |\n    kind: X\n    ---\n    kind: Y\n--- # next\nkind: B\n")
+	if err != nil || len(docs) != 2 {
+		t.Fatalf("docs = %+v, err = %v, want 2 documents", docs, err)
+	}
+	if docs[1].StartLine != 8 {
+		t.Errorf("second document starts at %d, want 8", docs[1].StartLine)
 	}
 }
