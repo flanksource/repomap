@@ -46,15 +46,16 @@ func (FluxRenderOptions) GetName() string { return "render [path]" }
 type FluxDryRunOptions struct {
 	Path   string `json:"path" args:"true" help:"Path inside the repository (defaults to current directory)"`
 	Target string `json:"target" flag:"target" help:"Target to dry-run" required:"true"`
-	Keep   bool   `json:"keep,omitempty" flag:"keep" help:"Leave the throwaway cluster running"`
+	Keep   bool   `json:"keep,omitempty" flag:"keep" help:"Leave a kind or k3d cluster running, or a kube-apiserver until Ctrl-C"`
 }
 
 func (FluxDryRunOptions) GetName() string { return "dry-run [path]" }
 
 func (FluxDryRunOptions) Help() api.Text {
-	return clicky.Text(`Create a throwaway kind or k3d cluster, install the definitions and namespaces the target needs,
-and server-side dry-run everything Flux would apply, including rendered HelmReleases. The cluster is
-deleted afterwards. Your kubeconfig is neither read nor changed. Needs Docker.
+	return clicky.Text(`Start a throwaway cluster, install the definitions and namespaces the target needs, and server-side
+dry-run everything Flux would apply, including rendered HelmReleases. The cluster is deleted
+afterwards. Your kubeconfig is neither read nor changed. A target's cluster is kube-apiserver (the
+default, run locally with etcd), or kind or k3d, which need Docker.
 
 EXAMPLES:
   repomap flux dry-run --target production

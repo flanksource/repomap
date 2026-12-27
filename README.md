@@ -257,7 +257,16 @@ repomap flux diff main..HEAD                     # what Flux would change
 repomap flux secrets                             # Secrets committed without SOPS
 ```
 
-`dry-run` creates a kind or k3d cluster, installs the CRDs and namespaces the objects need, dry-runs the rest with strict validation, and deletes the cluster. It never reads your kubeconfig. It needs Docker, local or remote; `flux`, `helm`, `kind` and `k3d` are downloaded at pinned versions on first use. SOPS values are replaced with placeholders, never decrypted, and private sources are fetched without your credentials so that results match CI.
+`dry-run` starts a cluster, installs the CRDs and namespaces the objects need, dry-runs the rest with strict validation, and deletes the cluster. It never reads your kubeconfig. A target's `cluster` is one of:
+
+| `cluster` | Runs | Use it |
+|---|---|---|
+| `kube-apiserver` (default) | The API server and etcd as local processes | For validation, which only the API server does |
+| `kind`, `k3d` | A whole cluster in Docker, local or remote | When objects depend on what a distribution or its controllers create |
+
+macOS has `kube-apiserver` builds of `.0` releases only, so a target at v1.33.6 is checked with v1.33.0 there. The report names the version used.
+
+Tools are downloaded at pinned versions on first use. SOPS values are replaced with placeholders, never decrypted, and private sources are fetched without your credentials so that results match CI.
 
 Settings live in `repomap.yaml`:
 
@@ -267,13 +276,12 @@ flux:
   targets:
     - name: prod
       roots: [clusters/prod/bootstrap]
-      cluster: kind # or k3d
+      cluster: kube-apiserver # the default; or kind, k3d
       version: v1.34.0
       crds: [https://example.org/crds.yaml] # definitions neither the specs nor a chart install; also a path, or HelmRelease/namespace/name of the parent
     - name: tenant
       parent: prod
       kubeConfig: tenant-kubeconfig # Secret named in spec.kubeConfig
-      cluster: kind
       version: v1.34.0
   exceptions: # listed in every report
     - match: HelmRelease/shop/private-chart # Kind/namespace/name of a component, object or Flux source

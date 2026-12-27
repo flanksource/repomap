@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -25,11 +26,13 @@ type Target struct {
 	Roots      []string `json:"roots,omitempty" yaml:"roots,omitempty"`
 	Parent     string   `json:"parent,omitempty" yaml:"parent,omitempty"`
 	KubeConfig string   `json:"kubeConfig,omitempty" yaml:"kubeConfig,omitempty"`
-	// Cluster is "kind" or "k3d".
-	Cluster string `json:"cluster" yaml:"cluster"`
+	// Cluster is what to dry-run against: kube-apiserver (the default), which runs
+	// it and etcd as local processes, or a whole kind or k3d cluster in Docker.
+	Cluster string `json:"cluster,omitempty" yaml:"cluster,omitempty"`
 	// Version is the Kubernetes version, such as v1.33.6 or v1.33.6-k3s1.
 	Version string `json:"version" yaml:"version"`
-	// K3sConfig is a k3s config.yaml in the repository to start k3d with.
+	// K3sConfig is a k3s config.yaml in the repository to start k3d with. A
+	// kube-apiserver uses only its kube-apiserver-arg.
 	K3sConfig string `json:"k3sConfig,omitempty" yaml:"k3sConfig,omitempty"`
 	// CRDs are definitions installed on the cluster by something other than Flux:
 	// URLs, repository paths, or the ID of a HelmRelease of any target rendered
@@ -38,6 +41,14 @@ type Target struct {
 	// Namespaces exist on the cluster without being declared in the repository.
 	Namespaces []string `json:"namespaces,omitempty" yaml:"namespaces,omitempty"`
 }
+
+const (
+	ClusterAPIServer = "kube-apiserver"
+	ClusterKind      = "kind"
+	ClusterK3d       = "k3d"
+)
+
+func (t Target) provider() string { return firstNonEmpty(t.Cluster, ClusterAPIServer) }
 
 // Exception leaves out what cannot be checked. Match is Kind/namespace/name and
 // may use globs. It names a single object, a component, or a Flux source; the
@@ -69,14 +80,14 @@ func (c Config) Validate() error {
 		hosts[t.Name] = t.Parent == ""
 	}
 	for _, t := range c.Targets {
-		if t.Cluster != "kind" && t.Cluster != "k3d" {
-			errs = append(errs, fmt.Errorf("flux target %s: cluster is %q, expected kind or k3d", t.Name, t.Cluster))
+		if !slices.Contains([]string{ClusterAPIServer, ClusterKind, ClusterK3d}, t.provider()) {
+			errs = append(errs, fmt.Errorf("flux target %s: cluster is %q, expected kube-apiserver, kind or k3d", t.Name, t.Cluster))
 		}
 		if t.Version == "" {
 			errs = append(errs, fmt.Errorf("flux target %s: version is required", t.Name))
 		}
-		if t.K3sConfig != "" && t.Cluster != "k3d" {
-			errs = append(errs, fmt.Errorf("flux target %s: k3sConfig needs cluster k3d", t.Name))
+		if t.K3sConfig != "" && t.provider() == ClusterKind {
+			errs = append(errs, fmt.Errorf("flux target %s: k3sConfig does not apply to a kind cluster", t.Name))
 		}
 		switch {
 		case t.Parent == "" && len(t.Roots) == 0:
