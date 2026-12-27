@@ -27,7 +27,9 @@ type ArchConf struct {
 	Extends  []string          `json:"extends,omitempty" yaml:"extends,omitempty"`
 	Presets  map[string]Preset `json:"presets,omitempty" yaml:"presets,omitempty"`
 	Exclude  ExcludeConfig     `json:"exclude,omitempty" yaml:"exclude,omitempty"`
-	repoPath string            `json:"-" yaml:"-"`
+	// Flux is decoded by the flux package, which depends on this one.
+	Flux     map[string]any `json:"flux,omitempty" yaml:"flux,omitempty"`
+	repoPath string         `json:"-" yaml:"-"`
 }
 
 func (conf *ArchConf) GetFileMap(path string, commit string) (*FileMap, error) {
@@ -221,6 +223,7 @@ func (defaultConf ArchConf) Merge(userConf *ArchConf) (ArchConf, error) {
 		},
 		Extends: userConf.Extends,
 		Exclude: defaultConf.Exclude.Merge(userConf.Exclude),
+		Flux:    userConf.Flux,
 	}
 
 	merged.repoPath = lo.CoalesceOrEmpty(userConf.repoPath, defaultConf.repoPath)

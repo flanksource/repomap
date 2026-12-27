@@ -245,6 +245,44 @@ Supported managers are `go`, `npm`, and `pnpm`. This is aimed at CI images,
 sandboxes, and air-gapped builds, where a later build must succeed with no network
 access.
 
+### `flux`
+
+Render and check what Flux applies to each cluster. Kustomizations are followed from each target's roots, including those applied to another cluster through `spec.kubeConfig`, and HelmReleases are rendered with their values.
+
+```bash
+repomap flux targets                             # what deploys where
+repomap flux render --target prod --output out/  # one manifest per component
+repomap flux dry-run --target prod               # server-side dry-run on a throwaway cluster
+repomap flux diff main..HEAD                     # what Flux would change
+repomap flux secrets                             # Secrets committed without SOPS
+```
+
+`dry-run` creates a kind or k3d cluster, installs the CRDs and namespaces the objects need, dry-runs the rest with strict validation, and deletes the cluster. It never reads your kubeconfig. It needs Docker, local or remote; `flux`, `helm`, `kind` and `k3d` are downloaded at pinned versions on first use. SOPS values are replaced with placeholders, never decrypted, and private sources are fetched without your credentials so that results match CI.
+
+Settings live in `repomap.yaml`:
+
+```yaml
+flux:
+  source: infrastructure # the GitRepository that is this repository
+  targets:
+    - name: prod
+      roots: [clusters/prod/bootstrap]
+      cluster: kind # or k3d
+      version: v1.34.0
+      crds: [https://example.org/crds.yaml] # definitions neither the specs nor a chart install; also a path, or HelmRelease/namespace/name of the parent
+    - name: tenant
+      parent: prod
+      kubeConfig: tenant-kubeconfig # Secret named in spec.kubeConfig
+      cluster: kind
+      version: v1.34.0
+  exceptions: # listed in every report
+    - match: HelmRelease/shop/private-chart # Kind/namespace/name of a component, object or Flux source
+      reason: the chart registry is private
+    - match: HelmRelease/shop/store
+      reason: the chart only creates its Secret when it can reach a cluster
+      values: {secret: {create: false}} # still rendered and checked, with these values on top
+```
+
 ### `version`
 
 Print version, commit hash, build date, and Go version.
