@@ -25,8 +25,12 @@ import (
 const guard = `exec 3<&0
 "$@" </dev/null 3<&- &
 pid=$!
-{ read -r _ <&3; kill -9 $pid; } 2>/dev/null &
-wait $pid`
+{ read -r _ <&3; kill -9 $pid; } >/dev/null 2>&1 &
+watcher=$!
+wait $pid
+code=$?
+kill $watcher 2>/dev/null
+exit $code`
 
 // apiServer is a kube-apiserver and its etcd on loopback ports, for which this
 // process generated every credential.

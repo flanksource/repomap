@@ -45,6 +45,15 @@ var _ = Describe("kube-apiserver", Label("integration"), func() {
 		Expect(err).To(MatchError(ContainSubstring("unknown flag: --no-such-flag")))
 	})
 
+	It("notices at once that a server exited, and why", func() {
+		read, hold, err := os.Pipe()
+		Expect(err).NotTo(HaveOccurred())
+		s := &apiServer{read: read, hold: hold, processes: map[string]*serverProcess{}}
+		defer s.stop()
+		s.start("/bin/sh", "-c", "echo no such flag >&2; exit 1")
+		Eventually(s.failed, "5s").Should(MatchError("sh exited: no such flag"))
+	})
+
 	It("ends when the process holding its pipe is gone", func() {
 		read, hold, err := os.Pipe()
 		Expect(err).NotTo(HaveOccurred())
