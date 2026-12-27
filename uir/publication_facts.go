@@ -106,19 +106,53 @@ func advisoryProps(update deps.FactSecurity) map[string]any {
 
 func (b *builder) addResources(resources []deps.FactResource) error {
 	for _, resource := range resources {
-		ref, location := resource.Ref, resource.Location
-		if ref.Name == "" || location.File == "" {
-			return fmt.Errorf("kubernetes resource %s/%s needs a name and a location", ref.Kind, ref.Name)
-		}
-		discriminator := fmt.Sprintf("%s|%s|%s|%s:%d", ref.APIVersion, ref.Kind, ref.Namespace, location.File, location.StartLine)
-		owner := &symbol{loc: &location, label: ref.Kind, props: resourceProps(ref.APIVersion, ref.Kind, ref.Namespace, ref.Name)}
-		owner.identity = b.identity(KindResource, ref.Name, packageOf(location.File), discriminator)
-		if err := b.add(owner); err != nil {
+		owner, err := b.resource(resource)
+		if err != nil {
 			return err
 		}
 		if err := b.addContainers(owner, resource.Containers); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// resource publishes the object once, however many facts name it.
+func (b *builder) resource(resource deps.FactResource) (*symbol, error) {
+	ref, location := resource.Ref, resource.Location
+	if ref.Name == "" || location.File == "" {
+		return nil, fmt.Errorf("kubernetes resource %s/%s needs a name and a location", ref.Kind, ref.Name)
+	}
+	key := fmt.Sprintf("%s:%d", location.File, location.StartLine)
+	if existing, found := b.resources[key]; found {
+		return existing, nil
+	}
+	owner := &symbol{loc: &location, label: ref.Kind, props: resourceProps(ref.APIVersion, ref.Kind, ref.Namespace, ref.Name)}
+	owner.identity = b.identity(KindResource, ref.Name, packageOf(location.File), fmt.Sprintf("%s|%s|%s|%s", ref.APIVersion, ref.Kind, ref.Namespace, key))
+	b.resources[key] = owner
+	return owner, b.add(owner)
+}
+
+// addReferences publishes what each object names. One that is provided, but not
+// by a manifest in the repository, such as a chart's Service, is dynamic.
+func (b *builder) addReferences(references []deps.FactReference) error {
+	for _, reference := range references {
+		source, err := b.resource(reference.From)
+		if err != nil {
+			return err
+		}
+		r := relation{kind: reference.Kind, source: source, reference: reference.To, resolution: "dynamic", host: source,
+			props: map[string]any{"cluster": reference.Cluster, "to": reference.To}}
+		switch {
+		case reference.Missing:
+			r.resolution = "unresolved"
+		case reference.Target != nil:
+			if r.target, err = b.resource(*reference.Target); err != nil {
+				return err
+			}
+			r.resolution = "static"
+		}
+		b.relate(r)
 	}
 	return nil
 }

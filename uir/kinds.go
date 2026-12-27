@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/flanksource/repomap/deps"
+	"github.com/flanksource/repomap/flux"
 )
 
 const (
@@ -20,6 +21,11 @@ const (
 	RelAffects    = "security.affects"
 	RelContains   = "k8s.contains"
 	RelUsesImage  = "k8s.uses_image"
+	RelRoutesTo   = flux.RefRoutesTo
+	RelSelects    = flux.RefSelects
+	RelUsesConfig = flux.RefUsesConfig
+	RelDependsOn  = flux.RefDependsOn
+	RelUsesSource = flux.RefUsesSource
 	MetricAdvisor = "open_advisories"
 
 	categoryMember = "member"
@@ -34,6 +40,10 @@ const (
 
 func objectSchema(properties string) json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{` + properties + `},"additionalProperties":false}`)
+}
+
+func referenceSchema() json.RawMessage {
+	return objectSchema(`"cluster":` + str + `,"to":` + str)
 }
 
 func declaredKinds() []KindDeclaration {
@@ -60,6 +70,11 @@ func declaredRelationships() []RelationshipKind {
 		{Name: RelContains, Type: "includes"},
 		{Name: RelUsesImage, Type: "reference"},
 		{Name: RelProvides, Type: "reference"},
+		{Name: RelRoutesTo, Type: "reference", Schema: referenceSchema()},
+		{Name: RelSelects, Type: "reference", Schema: referenceSchema()},
+		{Name: RelUsesConfig, Type: "reference", Schema: referenceSchema()},
+		{Name: RelDependsOn, Type: "reference", Schema: referenceSchema()},
+		{Name: RelUsesSource, Type: "reference", Schema: referenceSchema()},
 	}
 }
 
