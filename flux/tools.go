@@ -18,8 +18,10 @@ import (
 	"github.com/gofrs/flock"
 )
 
-// toolVersions pins every external tool. The flux.tools config overrides them.
+// toolVersions pins every external tool, except kube-apiserver, whose version is
+// the target's. The flux.tools config overrides them.
 var toolVersions = map[string]string{
+	"etcd":    "v3.6.18",
 	"flux":    "v2.7.5",
 	"helm":    "v3.21.3",
 	"kubectl": "v1.37.1",
@@ -49,8 +51,7 @@ func NewTools(overrides map[string]string) (*Tools, error) {
 	return &Tools{versions: versions, cache: cache}, nil
 }
 
-func (t *Tools) path(ctx context.Context, name string) (string, error) {
-	version := t.versions[name]
+func (t *Tools) path(ctx context.Context, name, version string) (string, error) {
 	dir := filepath.Join(t.cache, name, version, runtime.GOOS+"-"+runtime.GOARCH)
 	binary := filepath.Join(dir, name)
 	if _, err := os.Stat(binary); err == nil {
@@ -112,7 +113,7 @@ func (e *toolError) Error() string {
 func (e *toolError) Unwrap() error { return e.Err }
 
 func (t *Tools) run(ctx context.Context, c command) (string, error) {
-	binary, err := t.path(ctx, c.tool)
+	binary, err := t.path(ctx, c.tool, t.versions[c.tool])
 	if err != nil {
 		return "", err
 	}

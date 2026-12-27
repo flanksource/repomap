@@ -1,6 +1,7 @@
 package flux
 
 import (
+	"cmp"
 	"context"
 	"os/exec"
 
@@ -13,10 +14,12 @@ func dockerNodes() string {
 	return string(out)
 }
 
-var _ = Describe("DryRun", Label("integration", "docker"), func() {
-	It("reports what the cluster rejects at its source and deletes the cluster", func(ctx context.Context) {
-		if err := exec.Command("docker", "info").Run(); err != nil {
-			Skip("needs a Docker daemon")
+var _ = Describe("DryRun", Label("integration"), func() {
+	DescribeTable("reports what the cluster rejects at its source and deletes the cluster", func(ctx context.Context, provider string) {
+		if provider == ClusterKind {
+			if err := exec.Command("docker", "info").Run(); err != nil {
+				Skip("needs a Docker daemon")
+			}
 		}
 		repo := fixtureRepo(map[string]string{
 			"host/bootstrap/kustomization.yaml": "resources: [entry.yaml]\n",
@@ -71,12 +74,13 @@ spec:
 		tools, err := NewTools(nil)
 		Expect(err).NotTo(HaveOccurred())
 		config := Config{Source: "infrastructure", Targets: []Target{{
-			Name: "host", Roots: []string{"host/bootstrap"}, Cluster: "kind", Version: "v1.34.0", CRDs: []string{"crds.yaml"}, Namespaces: []string{"flux-system"},
+			Name: "host", Roots: []string{"host/bootstrap"}, Cluster: provider, Version: "v1.34.0", CRDs: []string{"crds.yaml"}, Namespaces: []string{"flux-system"},
 		}}}
 		before := dockerNodes()
 		report, err := DryRun(ctx, tools, config, config.Targets[0], DryRunOptions{Repo: repo})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(dockerNodes()).To(Equal(before))
+		Expect(report.Cluster).To(Equal(cmp.Or(provider, ClusterAPIServer) + " v1.34.0"))
 
 		found := map[string]string{}
 		for _, failure := range report.Failures {
@@ -87,5 +91,8 @@ spec:
 			"Kustomization/flux-system/app Widget/web/undefined": "host/app/objects.yaml",
 			"HelmRelease/web/chart Service//chart":               "host/app/release.yaml",
 		}))
-	})
+	},
+		Entry("on kube-apiserver by default", ""),
+		Entry("on kind", ClusterKind),
+	)
 })

@@ -97,7 +97,7 @@ var _ = Describe("Config", func() {
 		Expect(config.Validate()).To(MatchError(ContainSubstring(message)))
 	},
 		Entry("no targets", func(c *Config) { c.Targets = nil }, "no flux.targets"),
-		Entry("an unknown provider", func(c *Config) { c.Targets[0].Cluster = "gke" }, "expected kind or k3d"),
+		Entry("an unknown provider", func(c *Config) { c.Targets[0].Cluster = "gke" }, "expected kube-apiserver, kind or k3d"),
 		Entry("an unknown parent", func(c *Config) { c.Targets[1].Parent = "other" }, "must be a target with roots"),
 		Entry("an exception without a reason", func(c *Config) { c.Exceptions = []Exception{{Match: "HelmRelease/a/b"}} }, "needs a reason"),
 		Entry("an exception that is not an object ID", func(c *Config) { c.Exceptions = []Exception{{Match: "b", Reason: "x"}} }, "Kind/namespace/name"),
@@ -178,12 +178,11 @@ var _ = Describe("Diff", func() {
 })
 
 var _ = Describe("k3s config", func() {
-	It("becomes one flag per value", func() {
-		Expect(k3sFlags([]byte("write-kubeconfig-mode: \"0600\"\ndisable: [traefik]\nkube-apiserver-arg:\n  - feature-gates=A=true,B=true\n  - runtime-config=x/v1=true\n"))).To(Equal([]string{
-			"--disable=traefik",
-			"--kube-apiserver-arg=feature-gates=A=true,B=true",
-			"--kube-apiserver-arg=runtime-config=x/v1=true",
-			"--write-kubeconfig-mode=0600",
+	It("lists the values of each flag", func() {
+		Expect(k3sConfig([]byte("write-kubeconfig-mode: \"0600\"\ndisable: [traefik]\nkube-apiserver-arg:\n  - feature-gates=A=true,B=true\n  - runtime-config=x/v1=true\n"))).To(Equal(map[string][]string{
+			"disable":               {"traefik"},
+			"kube-apiserver-arg":    {"feature-gates=A=true,B=true", "runtime-config=x/v1=true"},
+			"write-kubeconfig-mode": {"0600"},
 		}))
 	})
 })

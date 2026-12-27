@@ -45,7 +45,8 @@ type DryRunReport struct {
 
 type DryRunOptions struct {
 	Repo string
-	// Keep leaves the cluster running and logs how to reach and delete it.
+	// Keep leaves a kind or k3d cluster running, and a kube-apiserver until ctx is
+	// done, and logs how to reach it.
 	Keep bool
 }
 
@@ -69,7 +70,7 @@ func DryRun(ctx context.Context, tools *Tools, config Config, target Target, opt
 	if err != nil {
 		return nil, err
 	}
-	report := &DryRunReport{Target: target.Name, Cluster: target.Cluster + " " + target.Version, Notices: rendering.Notices}
+	report := &DryRunReport{Target: target.Name, Notices: rendering.Notices}
 	dir, err := os.MkdirTemp("", "repomap-dry-run-*")
 	if err != nil {
 		return nil, err
@@ -78,12 +79,18 @@ func DryRun(ctx context.Context, tools *Tools, config Config, target Target, opt
 	if err != nil {
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
-	if opts.Keep {
+	if opts.Keep && c.server == nil {
 		logger.Infof("kept cluster %s: docker exec -it %s kubectl --kubeconfig %s get all -A", c.name, c.node, c.kubeconfig)
 	} else {
 		defer func() { _ = os.RemoveAll(dir) }()
 		defer c.delete(ctx)
 	}
+
+	version, err := c.version(ctx)
+	if err != nil {
+		return nil, err
+	}
+	report.Cluster = c.provider + " " + version
 
 	run := &dryRun{cluster: c, renderings: renderings, config: config, target: target, repo: opts.Repo, report: report, index: index}
 	if err := run.prepare(ctx, rendering); err != nil {
@@ -98,6 +105,14 @@ func DryRun(ctx context.Context, tools *Tools, config Config, target Target, opt
 		}
 	}
 	report.Duration = time.Since(started).Round(time.Second).String()
+	if opts.Keep && c.server != nil {
+		file, err := c.context(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		logger.Infof("%s keeps running until you press Ctrl-C: KUBECONFIG=%s", c.provider, file)
+		<-ctx.Done()
+	}
 	return report, nil
 }
 
