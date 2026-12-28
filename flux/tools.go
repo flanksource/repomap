@@ -51,16 +51,43 @@ func NewTools(overrides map[string]string) (*Tools, error) {
 	return &Tools{versions: versions, cache: cache}, nil
 }
 
-func (t *Tools) path(ctx context.Context, name, version string) (string, error) {
-	dir := filepath.Join(t.cache, name, version, runtime.GOOS+"-"+runtime.GOARCH)
-	binary := filepath.Join(dir, name)
-	if _, err := os.Stat(binary); err == nil {
-		return binary, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+func cachedBinary(file string) (string, error) {
+	info, err := os.Lstat(file)
+	if err != nil {
 		return "", err
 	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("expected a regular executable at %s", file)
+	}
+	return file, nil
+}
+
+func (t *Tools) path(ctx context.Context, name, version string) (string, error) {
+	if _, ok := toolVersions[name]; !ok && name != ClusterAPIServer {
+		return "", fmt.Errorf("unknown tool %q", name)
+	}
+	if !releaseVersion.MatchString(version) {
+		return "", fmt.Errorf("invalid %s version %q", name, version)
+	}
+	dir := t.cache
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
+	}
+	// Reject symlinks at every level below the configured cache root.
+	for _, part := range []string{name, version, runtime.GOOS + "-" + runtime.GOARCH} {
+		dir = filepath.Join(dir, part)
+		if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		if info, err := os.Lstat(dir); err != nil {
+			return "", err
+		} else if !info.IsDir() {
+			return "", fmt.Errorf("expected a tool cache directory at %s", dir)
+		}
+	}
+	binary := filepath.Join(dir, name)
+	if file, err := cachedBinary(binary); !errors.Is(err, os.ErrNotExist) {
+		return file, err
 	}
 	lock := flock.New(dir + ".lock")
 	defer func() { _ = lock.Close() }()
@@ -69,8 +96,8 @@ func (t *Tools) path(ctx context.Context, name, version string) (string, error) 
 	} else if !locked {
 		return "", fmt.Errorf("lock %s: not acquired", dir)
 	}
-	if _, err := os.Stat(binary); err == nil {
-		return binary, nil
+	if file, err := cachedBinary(binary); !errors.Is(err, os.ErrNotExist) {
+		return file, err
 	}
 	// Install beside the final path and rename, so an interrupted download never
 	// leaves a partial binary behind.
@@ -85,7 +112,7 @@ func (t *Tools) path(ctx context.Context, name, version string) (string, error) 
 	if err := os.Rename(filepath.Join(stage, name), binary); err != nil {
 		return "", fmt.Errorf("install %s %s: %w", name, version, err)
 	}
-	return binary, nil
+	return cachedBinary(binary)
 }
 
 type command struct {

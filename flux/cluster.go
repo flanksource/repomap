@@ -94,29 +94,45 @@ func (c *cluster) create(ctx context.Context, repo string, target Target) error 
 // ready waits until the API server answers and has created what every cluster
 // starts with.
 func (c *cluster) ready(ctx context.Context) error {
-	deadline := time.Now().Add(2 * time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	// The last thing a cluster creates: a controller's doing, except on a
 	// kube-apiserver, which has none.
 	last, interval := []string{"get", "serviceaccount", "default", "--namespace", "default"}, 2*time.Second
 	if c.server != nil {
 		last, interval = []string{"get", "namespace", "default", "kube-system"}, 200*time.Millisecond
-	}
-	for {
-		_, err := c.kubectl(ctx, "", "", last...)
-		if err == nil {
-			return nil
+		for _, process := range c.server.processes {
+			go func() {
+				select {
+				case <-process.exited:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
 		}
+	}
+	check := func() error {
 		if c.server != nil {
 			if err := c.server.failed(); err != nil {
 				return err
 			}
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("API server is not ready: %w", err)
+		if ctx.Err() != nil {
+			return fmt.Errorf("API server is not ready: %w", ctx.Err())
+		}
+		return nil
+	}
+	for {
+		if err := check(); err != nil {
+			return err
+		}
+		_, err := c.kubectl(ctx, "", "", last...)
+		if err == nil {
+			return check()
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("%w: %w", check(), err)
 		case <-time.After(interval):
 		}
 	}
@@ -168,7 +184,7 @@ func (c *cluster) kubectl(ctx context.Context, namespace, stdin string, args ...
 	}
 	args = append([]string{"--kubeconfig", kubeconfig}, args...)
 	if c.server != nil {
-		return c.tools.run(ctx, command{tool: "kubectl", stdin: stdin, args: args})
+		return execute(ctx, c.server.kubectl, command{tool: "kubectl", stdin: stdin, args: args}, nil)
 	}
 	return c.exec(ctx, stdin, append([]string{"kubectl"}, args...)...)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -62,6 +63,8 @@ type Exception struct {
 	Values map[string]any `json:"values,omitempty" yaml:"values,omitempty"`
 }
 
+var releaseVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+
 func (c Config) Validate() error {
 	var errs []error
 	if len(c.Targets) == 0 {
@@ -85,6 +88,8 @@ func (c Config) Validate() error {
 		}
 		if t.Version == "" {
 			errs = append(errs, fmt.Errorf("flux target %s: version is required", t.Name))
+		} else if t.provider() == ClusterAPIServer && !releaseVersion.MatchString(t.Version) {
+			errs = append(errs, fmt.Errorf("flux target %s: invalid Kubernetes version %q", t.Name, t.Version))
 		}
 		if t.K3sConfig != "" && t.provider() == ClusterKind {
 			errs = append(errs, fmt.Errorf("flux target %s: k3sConfig does not apply to a kind cluster", t.Name))
