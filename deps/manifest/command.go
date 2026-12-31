@@ -32,6 +32,11 @@ type CommandRunner interface {
 type ExecRunner struct{}
 
 func (ExecRunner) Run(ctx context.Context, spec Command) (CommandResult, error) {
+	if spec.Name == "npm" || spec.Name == "pnpm" {
+		if err := checkNpmrc(spec.Dir); err != nil {
+			return CommandResult{}, err
+		}
+	}
 	cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
 	cmd.Dir = spec.Dir
 	if len(spec.Env) > 0 {
