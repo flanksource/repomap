@@ -129,7 +129,8 @@ func TestAnUnreachableRepositoryIsNotAMissingOne(t *testing.T) {
 	now, _ := testClock(time.Unix(1000, 0))
 	for stderr, missing := range map[string]bool{
 		"remote: Repository not found.\nfatal: repository 'https://github.com/acme/x/' not found":  true,
-		"fatal: could not read Username for 'https://github.com': terminal prompts disabled":       true,
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled":       false,
+		"fatal: unable to access 'https://github.com/acme/x/': Connection timed out":               false,
 		"fatal: unable to access 'https://github.com/acme/x/': Could not resolve host: github.com": false,
 		"fatal: Authentication failed for 'https://github.com/acme/x/'":                            false,
 	} {

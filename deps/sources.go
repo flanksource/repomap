@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"net/url"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -40,20 +39,27 @@ type sourceResolver struct {
 // when a lookup failed. Projects in the scanned directory are not dependencies.
 func resolveSources(ctx context.Context, roots []*Node, remote *remoteDeps) []Warning {
 	pending, wanted := map[string][]*Node{}, map[string]bool{}
-	var visit func(node *Node, declared bool)
-	visit = func(node *Node, declared bool) {
+	var visit func(node *Node)
+	visit = func(node *Node) {
 		if key := sourceKey(node); key != "" {
 			pending[key] = append(pending[key], node)
 			// Only npm packages a scanned project names itself are looked up: a lockfile lists
 			// thousands, and the registry refuses that many requests.
-			wanted[key] = wanted[key] || declared || node.Manager != ManagerNPM && node.Manager != ManagerPNPM
+			switch node.Manager {
+			case ManagerNPM:
+				wanted[key] = wanted[key] || node.Location != nil
+			case ManagerPNPM:
+				wanted[key] = wanted[key] || node.Direct
+			default:
+				wanted[key] = true
+			}
 		}
 		for _, child := range node.Children {
-			visit(child, node.Depth == 0 || isNodeProject(node))
+			visit(child)
 		}
 	}
 	for _, root := range roots {
-		visit(root, false)
+		visit(root)
 	}
 
 	maps.DeleteFunc(pending, func(key string, _ []*Node) bool { return !wanted[key] })
@@ -92,13 +98,9 @@ func sourceKey(node *Node) string {
 		if node.Local || isNodeProject(node) {
 			return ""
 		}
-		return "npm:" + npmName(node) + "@" + node.Source
-	case ManagerImage:
+		return "npm:" + npmName(node) + "@" + npmOrigin(node) + " in " + node.prop("npm_registry")
+	case ManagerImage, ManagerHelm:
 		return remoteKey(node)
-	case ManagerHelm:
-		if key := remoteKey(node); key != "" {
-			return key + " in " + node.Source
-		}
 	}
 	return ""
 }
@@ -123,7 +125,7 @@ func (r sourceResolver) goSource(ctx context.Context, node *Node) (string, error
 	if node.Source != "" && !node.Local {
 		module, _, _ = strings.Cut(node.Source, "@")
 	}
-	if repository := repositoryURL(module); repository != "" {
+	if repository := repositoryURL(module); repository != "" && !strings.HasPrefix(repository, "https://gitlab.com/") {
 		return repository, nil
 	}
 	page, err := r.cache.Fetch(ctx, "https://"+module+"?go-get=1", ttlIndex)
@@ -147,7 +149,7 @@ func goImport(page, module string) string {
 		}
 		// prefix, version control system, repository
 		fields := strings.Fields(content[1])
-		if len(fields) == 3 && fields[1] == "git" && (module == fields[0] || strings.HasPrefix(module, fields[0]+"/")) {
+		if (len(fields) == 3 || len(fields) == 4) && fields[1] == "git" && (module == fields[0] || strings.HasPrefix(module, fields[0]+"/")) {
 			return cmp.Or(repositoryURL(fields[2]), otherHost(fields[2]))
 		}
 	}
@@ -156,25 +158,63 @@ func goImport(page, module string) string {
 
 // otherHost keeps a repository address on a host whose layout is not known.
 func otherHost(raw string) string {
+	raw = strings.TrimPrefix(strings.TrimSpace(raw), "git+")
+	if match := scpRepository.FindStringSubmatch(raw); match != nil {
+		raw = "ssh://" + match[1] + "/" + match[2]
+	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+	if err != nil || !slices.Contains([]string{"https", "http", "ssh", "git"}, parsed.Scheme) || parsed.Hostname() == "" || strings.Trim(parsed.Path, "/") == "" {
 		return ""
+	}
+	if parsed.Scheme == "ssh" || parsed.Scheme == "git" {
+		parsed.Host = parsed.Hostname()
 	}
 	return "https://" + parsed.Host + strings.TrimSuffix(strings.TrimSuffix(parsed.Path, "/"), ".git")
 }
 
 func npmName(node *Node) string { return cmp.Or(node.PackageName, node.Name) }
 
+func npmOrigin(node *Node) string {
+	if node.Manager == ManagerNPM && node.Source != "" {
+		return node.Source
+	}
+	if origin := node.prop("npm_origin"); origin != "" {
+		return origin
+	}
+	for _, value := range []string{node.Version, node.Source, npmName(node)} {
+		if strings.Contains(value, "://") || strings.HasPrefix(value, "git@") || shorthand.MatchString(value) {
+			return value
+		}
+	}
+	return ""
+}
+
 func (r sourceResolver) npmSource(ctx context.Context, node *Node) (string, error) {
-	// A package installed from a URL is keyed by that URL.
-	if strings.Contains(npmName(node), "://") {
-		return found(repositoryURL(npmName(node)))
+	registry := cmp.Or(node.prop("npm_registry"), npmRegistry)
+	if origin := npmOrigin(node); origin != "" {
+		spec, git, err := parseNodeGitSpec(origin)
+		if err != nil {
+			return "", err
+		}
+		if git {
+			return found(cmp.Or(repositoryURL(spec.Remote), otherHost(spec.Remote)))
+		}
+		// Only a registry tarball identifies a manifest endpoint. Arbitrary downloads do not.
+		u, err := url.Parse(origin)
+		if err != nil {
+			return "", err
+		}
+		base, _, ok := strings.Cut(u.Path, "/"+npmName(node)+"/-/")
+		if !ok || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return "", errNoSource
+		}
+		registry = (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: base}).String()
 	}
-	// A lockfile that names another registry may mean another package of the same name.
-	if strings.HasPrefix(node.Source, "http") && !strings.HasPrefix(node.Source, npmRegistry+"/") {
-		return found(repositoryURL(node.Source))
+	endpoint, err := url.Parse(registry)
+	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+		return "", fmt.Errorf("invalid registry URL for %s", npmName(node))
 	}
-	body, err := r.cache.Fetch(ctx, npmRegistry+"/"+strings.ReplaceAll(npmName(node), "/", "%2f")+"/latest", ttlIndex)
+	body, err := r.cache.Fetch(ctx, endpoint.JoinPath(strings.ReplaceAll(npmName(node), "/", "%2f"), "latest").String(), ttlIndex)
 	if err != nil {
 		return "", noSource(err)
 	}
@@ -192,7 +232,7 @@ func (r sourceResolver) npmSource(ctx context.Context, node *Node) (string, erro
 		_ = json.Unmarshal(manifest.Repository, &object)
 		stated = object.URL
 	}
-	return found(repositoryURL(stated))
+	return found(cmp.Or(repositoryURL(stated), otherHost(stated)))
 }
 
 // imageSource prefers the repository the image is named after to the one its label
@@ -205,7 +245,7 @@ func (r sourceResolver) imageSource(ctx context.Context, ref string) (string, er
 	}
 	labelled := repositoryURL(config.Labels[labelSource])
 	named := namedAfterImage(ref)
-	if labelled != "" && (named == "" || path.Base(labelled) == path.Base(named)) {
+	if labelled != "" && (named == "" || strings.EqualFold(labelled, named)) {
 		return labelled, nil
 	}
 	if named != "" {

@@ -126,7 +126,7 @@ func isFetchableImage(n *Node) bool {
 func remoteKey(n *Node) string {
 	switch {
 	case isFetchableChart(n):
-		return "helm:" + n.Name + "@" + n.Version
+		return "helm:" + n.Name + "@" + n.Version + " in " + n.Source
 	case isFetchableImage(n):
 		return "image:" + imageRefOf(n)
 	}

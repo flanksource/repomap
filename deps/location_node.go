@@ -34,9 +34,7 @@ func annotateNodeManifestLocations(root *Node, dir string) error {
 			continue
 		}
 		child.Location = decl.Name
-		if child.Source == "importer" {
-			annotateFromDeclarations(child.Children, decl)
-		}
+		annotateFromDeclarations(child.Children, decl)
 	}
 	return nil
 }
@@ -52,7 +50,7 @@ func annotateDirectChildren(children []*Node, packageJSON string) error {
 
 func annotateFromDeclarations(children []*Node, decl *packageJSONDeclarations) {
 	for _, child := range children {
-		if !child.Direct || child.Source == "workspace" || child.Source == "importer" {
+		if isNodeProject(child) {
 			continue
 		}
 		if isDependencySection(child.Scope) {

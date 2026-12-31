@@ -48,6 +48,8 @@ func resolveOne(t *testing.T, cache RemoteCache, node *Node) []Warning {
 	root.Source = "go.mod"
 	root.Children = []*Node{node}
 	node.Depth = 1
+	node.Direct = true
+	node.Location = &Location{}
 	return resolveSources(context.Background(), []*Node{root}, remoteDepsFromCache(cache))
 }
 
@@ -72,9 +74,11 @@ func checkoutWith(t *testing.T, file, content string) string {
 
 func TestSourceOfPackages(t *testing.T) {
 	cache := &memCache{blobs: map[string][]byte{
-		"https://registry.npmjs.org/@acme%2fui/latest": []byte(`{"repository":{"type":"git","url":"git+https://github.com/acme/ui.git"}}`),
-		"https://registry.npmjs.org/plain/latest":      []byte(`{"repository":"acme/plain"}`),
-		"https://registry.npmjs.org/silent/latest":     []byte(`{}`),
+		"https://registry.npmjs.org/@acme%2fui/latest":       []byte(`{"repository":{"type":"git","url":"git+https://github.com/acme/ui.git"}}`),
+		"https://registry.npmjs.org/plain/latest":            []byte(`{"repository":"acme/plain"}`),
+		"https://registry.npmjs.org/silent/latest":           []byte(`{}`),
+		"https://registry.npmjs.org/private/latest":          []byte(`{"repository":{"url":"git+https://git.example.com/team/private.git"}}`),
+		"https://gitlab.com/team/sub/api/client/v2?go-get=1": []byte(`<meta name="go-import" content="gitlab.com/team/sub/api git https://gitlab.com/team/sub/api.git">`),
 		"https://go.example.com/lib/sub?go-get=1": []byte(`<html><head>
 			<meta name="go-import" content="other.example.com git https://github.com/acme/other">
 			<meta content="go.example.com/lib git https://github.com/acme/lib" name="go-import"></head>`),
@@ -94,6 +98,9 @@ func TestSourceOfPackages(t *testing.T) {
 		"npm object":                {sourceNode(ManagerNPM, "@acme/ui", "1.0.0", "https://registry.npmjs.org/@acme/ui/-/ui-1.0.0.tgz"), "https://github.com/acme/ui"},
 		"npm shorthand":             {sourceNode(ManagerPNPM, "plain", "1.0.0", ""), "https://github.com/acme/plain"},
 		"npm alias":                 {alias, "https://github.com/acme/ui"},
+		"npm other host":            {sourceNode(ManagerNPM, "private", "1.0.0", ""), "https://git.example.com/team/private"},
+		"npm git":                   {sourceNode(ManagerNPM, "plain", "1.0.0", "git+ssh://git@github.com/acme/fork.git#abc"), "https://github.com/acme/fork"},
+		"gitlab module":             {sourceNode(ManagerGo, "gitlab.com/team/sub/api/client/v2", "v2.0.0", ""), "https://gitlab.com/team/sub/api"},
 		"npm with no repository":    {sourceNode(ManagerNPM, "silent", "1.0.0", ""), ""},
 		"npm from a URL":            {sourceNode(ManagerPNPM, "https://pkg.example.com/acme/ui/", "abc", ""), ""},
 		"npm from another registry": {sourceNode(ManagerNPM, "plain", "1.0.0", "https://npm.example.com/plain/-/plain-1.0.0.tgz"), ""},
@@ -134,6 +141,7 @@ func TestOnlyDirectNPMPackagesAreLookedUp(t *testing.T) {
 
 	member := sourceNode(ManagerNPM, "plain", "1.0.0", "")
 	member.Depth = 2
+	member.Location = &Location{}
 	workspace := sourceNode(ManagerNPM, "web", "0.0.0", "workspace")
 	workspace.Children = []*Node{member}
 	resolveOne(t, cache, workspace)
@@ -154,6 +162,7 @@ func TestATransitivePackageSharesTheSourceOfItsDeclaredTwin(t *testing.T) {
 	parent.Depth, parent.Children = 1, []*Node{transitive}
 	declared := sourceNode(ManagerNPM, "plain", "1.0.0", "")
 	declared.Depth = 1
+	declared.Location = &Location{}
 	root := NewNode(ManagerNPM, "root", "")
 	root.Children = []*Node{parent, declared}
 	resolveSources(context.Background(), []*Node{root}, remoteDepsFromCache(cache))
@@ -170,7 +179,7 @@ func TestSourceOfImages(t *testing.T) {
 	cache := &memCache{
 		images: map[string]ImageConfig{
 			"ghcr.io/acme/api:1":    labelled("https://github.com/acme/api"),
-			"docker.io/acme/web:1":  labelled("https://github.com/acme/base-image"),
+			"docker.io/acme/web:1":  labelled("https://github.com/upstream/web"),
 			"docker.io/acme/cli:1":  labelled("https://github.com/acme/monorepo"),
 			"docker.io/acme/none:1": {},
 			"postgres:17":           {},
@@ -267,6 +276,9 @@ func TestOneChartNameInTwoRepositoriesHasTwoSources(t *testing.T) {
 	}}
 	one, two := sourceNode(ManagerHelm, "app", "1.0.0", "https://one.example.com"), sourceNode(ManagerHelm, "app", "1.0.0", "https://two.example.com")
 	one.Depth, two.Depth = 1, 1
+	if remoteKey(one) == remoteKey(two) {
+		t.Fatal("recursive lookup would skip the second repository")
+	}
 	root := NewNode(ManagerHelm, "root", "")
 	root.Children = []*Node{one, two}
 	resolveSources(context.Background(), []*Node{root}, remoteDepsFromCache(cache))
