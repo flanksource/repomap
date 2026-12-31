@@ -35,6 +35,8 @@ type helmIndex struct {
 type helmIndexEntry struct {
 	Version string   `yaml:"version"`
 	URLs    []string `yaml:"urls"`
+	Home    string   `yaml:"home"`
+	Sources []string `yaml:"sources"`
 }
 
 type fetchedChart struct {
@@ -94,22 +96,11 @@ func (h *helmClient) fetchChart(ctx context.Context, dep chartDepEntry) (*fetche
 // resolveChart picks the newest index version satisfying the dependency's
 // version constraint and returns its absolute .tgz URL.
 func (h *helmClient) resolveChart(ctx context.Context, repoURL, name, constraint string) (version, tgzURL string, err error) {
-	data, err := h.cache.Fetch(ctx, repoURL+"/index.yaml", ttlIndex)
+	entry, err := h.chartEntry(ctx, repoURL, name, constraint)
 	if err != nil {
 		return "", "", err
 	}
-	var idx helmIndex
-	if err := yaml.Unmarshal(data, &idx); err != nil {
-		return "", "", fmt.Errorf("parsing index.yaml for %s: %w", repoURL, err)
-	}
-	entries := idx.Entries[name]
-	if len(entries) == 0 {
-		return "", "", notFoundError{name + " in " + repoURL}
-	}
-	version, url := pickChartVersion(entries, constraint)
-	if version == "" {
-		return "", "", notFoundError{name + "@" + constraint}
-	}
+	version, url := entry.Version, entry.URLs[0]
 	if strings.HasPrefix(url, "oci://") {
 		return "", "", fmt.Errorf("chart %s@%s is published as an OCI artifact (%s), which is not yet supported", name, version, url)
 	}
@@ -119,15 +110,36 @@ func (h *helmClient) resolveChart(ctx context.Context, repoURL, name, constraint
 	return version, url, nil
 }
 
+// chartEntry is the index entry of the newest version satisfying constraint.
+func (h *helmClient) chartEntry(ctx context.Context, repoURL, name, constraint string) (helmIndexEntry, error) {
+	data, err := h.cache.Fetch(ctx, repoURL+"/index.yaml", ttlIndex)
+	if err != nil {
+		return helmIndexEntry{}, err
+	}
+	var idx helmIndex
+	if err := yaml.Unmarshal(data, &idx); err != nil {
+		return helmIndexEntry{}, fmt.Errorf("parsing index.yaml for %s: %w", repoURL, err)
+	}
+	entries := idx.Entries[name]
+	if len(entries) == 0 {
+		return helmIndexEntry{}, notFoundError{name + " in " + repoURL}
+	}
+	entry, ok := pickChartVersion(entries, constraint)
+	if !ok {
+		return helmIndexEntry{}, notFoundError{name + "@" + constraint}
+	}
+	return entry, nil
+}
+
 // pickChartVersion selects the highest entry satisfying constraint (a SemVer
 // range). If constraint is not a valid range it falls back to an exact match.
-func pickChartVersion(entries []helmIndexEntry, constraint string) (version, url string) {
+func pickChartVersion(entries []helmIndexEntry, constraint string) (picked helmIndexEntry, ok bool) {
 	cons, consErr := semver.NewConstraint(constraint)
 	var best *semver.Version
 	for _, e := range entries {
 		if consErr != nil {
 			if e.Version == constraint && len(e.URLs) > 0 {
-				return e.Version, e.URLs[0]
+				return e, true
 			}
 			continue
 		}
@@ -136,10 +148,10 @@ func pickChartVersion(entries []helmIndexEntry, constraint string) (version, url
 			continue
 		}
 		if best == nil || v.GreaterThan(best) {
-			best, version, url = v, e.Version, e.URLs[0]
+			best, picked, ok = v, e, true
 		}
 	}
-	return version, url
+	return picked, ok
 }
 
 // extractTarGz unpacks a gzipped tar archive into dest, guarding against path

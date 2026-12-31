@@ -19,9 +19,10 @@ func TestPickChartVersion(t *testing.T) {
 		{"99.x", "", ""}, // nothing satisfies
 	}
 	for _, tc := range cases {
-		ver, url := pickChartVersion(entries, tc.constraint)
-		if ver != tc.wantVer || url != tc.wantURL {
-			t.Fatalf("pickChartVersion(%q) = (%q,%q), want (%q,%q)", tc.constraint, ver, url, tc.wantVer, tc.wantURL)
+		entry, ok := pickChartVersion(entries, tc.constraint)
+		url := strings.Join(entry.URLs, "")
+		if entry.Version != tc.wantVer || url != tc.wantURL || ok != (tc.wantVer != "") {
+			t.Fatalf("pickChartVersion(%q) = (%q,%q), want (%q,%q)", tc.constraint, entry.Version, url, tc.wantVer, tc.wantURL)
 		}
 	}
 }
