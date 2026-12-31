@@ -58,11 +58,11 @@ func parsePNPMLock(path string) (*Node, error) {
 }
 
 type pnpmPackage struct {
-	Name     string
-	Version  string
-	Key      string
-	Data     map[string]any
-	Children map[string]string
+	Name       string
+	Version    string
+	Key        string
+	Resolution map[string]any
+	Children   map[string]string
 }
 
 func pnpmPackageIndex(raw map[string]any) map[string]pnpmPackage {
@@ -74,7 +74,11 @@ func pnpmPackageIndex(raw map[string]any) map[string]pnpmPackage {
 				continue
 			}
 			data := asMap(value)
-			pkg := pnpmPackage{Name: name, Version: version, Key: key, Data: data, Children: pnpmDeps(data)}
+			resolution := asMap(data["resolution"])
+			if len(resolution) == 0 && section == "snapshots" {
+				resolution = out[pnpmPackageID(name, stripPNPMPeerSuffix(version))].Resolution
+			}
+			pkg := pnpmPackage{Name: name, Version: version, Key: key, Resolution: resolution, Children: pnpmDeps(data)}
 			out[pnpmPackageID(name, version)] = pkg
 		}
 	}
@@ -126,6 +130,8 @@ func buildPNPMNode(name, version, scope string, depth int, dev, optional bool, p
 	if pkg.Key != "" {
 		node.Source = pkg.Key
 	}
+	node.setProp("npm_origin", firstNonEmpty(stringValue(pkg.Resolution["repo"]), stringValue(pkg.Resolution["tarball"])))
+	node.setProp("npm_registry", stringValue(pkg.Resolution["registry"]))
 	seenKey := pnpmPackageID(packageName, reference)
 	if seen[seenKey] {
 		node.Circular = true
@@ -211,6 +217,9 @@ func pnpmPackageID(name, version string) string {
 }
 
 func pnpmResolvedReference(name, reference string) (string, string) {
+	if strings.Contains(reference, "://") {
+		return name, reference
+	}
 	if strings.Contains(stripPNPMPeerSuffix(reference), "@") {
 		actual, version := splitPNPMPackageKey(reference)
 		if version != "" {

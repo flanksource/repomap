@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 
@@ -77,8 +78,10 @@ func flatten(roots []*Node, duplicates map[string]*Duplicate) ([]FlatNode, []Edg
 			if existing.Location == nil && node.Location != nil {
 				existing.Location = node.Location
 				existing.Direct = existing.Direct || node.Direct
-				nodeMap[node.ID] = existing
 			}
+			existing.Repository = cmp.Or(existing.Repository, node.Repository)
+			existing.RepositoryError = cmp.Or(existing.RepositoryError, node.RepositoryError)
+			nodeMap[node.ID] = existing
 		} else {
 			nodeMap[node.ID] = FlatNode{
 				PackageName:     node.PackageName,

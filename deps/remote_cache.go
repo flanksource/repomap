@@ -201,9 +201,8 @@ func (c *diskCache) cloneInto(ctx context.Context, url, ref, dir string) error {
 	return os.Rename(tmp, dir)
 }
 
-// absent are git's answers for a repository that is not there. A host asks for a login
-// when it will not say whether one is.
-var absent = regexp.MustCompile(`(?i)repository .*not found|does not appear to be a git repository|does not exist|could not read username`)
+// A login prompt alone says nothing about whether the repository exists.
+var absent = regexp.MustCompile(`(?im)^(?:fatal|remote): repository(?: '[^']*')? (?:not found|does not exist)\.?\s*$`)
 
 // cloneFailure tells a repository that is not there from one that could not be reached.
 func cloneFailure(url, stderr string, err error) error {
