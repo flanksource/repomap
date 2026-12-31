@@ -23,6 +23,7 @@ type DepsOptions struct {
 	Selector        []string `json:"selector,omitempty" flag:"selector,l" help:"Filter image/helm dependencies by label selector, e.g. app=nginx"`
 	Flat            bool     `json:"flat,omitempty" flag:"flat" help:"Export a flat node list with edges instead of the dependency tree"`
 	IncludeIndirect bool     `json:"include_indirect,omitempty" flag:"include-indirect" help:"Include Go indirect requirements in --depth 1 listings (ignored at other depths)"`
+	Sources         bool     `json:"sources,omitempty" flag:"sources" help:"Look up the source repository of Go, image, Helm and direct npm and pnpm dependencies (reads registries and may clone repositories)"`
 	ShowDuplicates  bool     `json:"show_duplicates,omitempty" flag:"show-duplicates" help:"Render every occurrence of duplicated dependencies and report duplicates/conflicts (default: collapse to a single resolved node with no duplicate reporting)"`
 }
 
@@ -103,7 +104,8 @@ EXAMPLES:
   repomap deps --depth 0 --manager go --show-duplicates
   repomap deps --manager image,helm ./clusters/prod
   repomap deps --manager helm -k HelmRelease -n default
-  repomap deps --filter 'github.com/flanksource/*,!*test*'`)
+  repomap deps --filter 'github.com/flanksource/*,!*test*'
+  repomap deps --manager helm,image --sources --flat --json`)
 }
 
 func (opts DepsUpdateOptions) Help() api.Text {
@@ -249,6 +251,7 @@ func runDeps(ctx context.Context, opts DepsOptions) (*depgraph.Export, error) {
 		Flat:            opts.Flat,
 		IncludeIndirect: opts.IncludeIndirect,
 		ShowDuplicates:  opts.ShowDuplicates,
+		Sources:         opts.Sources,
 	})
 }
 

@@ -20,6 +20,19 @@ type chartFile struct {
 	Dependencies []chartDepEntry `yaml:"dependencies"`
 }
 
+// readChartName is the name a Chart.yaml declares, or empty when it declares none.
+func readChartName(file string) string {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	var chart chartFile
+	if err := yaml.Unmarshal(data, &chart); err != nil {
+		return ""
+	}
+	return chart.Name
+}
+
 type chartDepEntry struct {
 	Name       string `yaml:"name"`
 	Version    string `yaml:"version"`
@@ -255,7 +268,8 @@ func imageValuesInTemplate(content string) []string {
 			continue
 		}
 		value := strings.TrimSpace(trimmed[len(key):])
-		if value == "" || strings.Contains(value, "{{") {
+		// `image: string` declares the type of a field, in a schema or a View column.
+		if value == "" || value == "string" || strings.Contains(value, "{{") {
 			continue
 		}
 		refs = append(refs, value)

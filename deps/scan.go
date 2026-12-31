@@ -128,6 +128,13 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 			filteredRoots = append(filteredRoots, filtered)
 		}
 	}
+	if opts.Sources {
+		remote, err := newRemoteDeps(opts)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, resolveSources(ctx, filteredRoots, remote)...)
+	}
 	var dups map[string]*Duplicate
 	if opts.ShowDuplicates {
 		dups = analyzeDuplicates(filteredRoots)

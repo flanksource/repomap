@@ -181,12 +181,14 @@ func (c *diskCache) cloneInto(ctx context.Context, url, ref, dir string) error {
 	if ref != "" {
 		args = []string{"clone", "--depth", "1", "--single-branch", "--branch", ref, url, tmp}
 	}
-	if _, err := c.runner.Run(ctx, Command{Name: "git", Args: args}); err != nil {
+	// A repository that does not exist makes git ask for a login, and nobody may be there to answer.
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if _, err := c.runner.Run(ctx, Command{Name: "git", Args: args, Env: env}); err != nil {
 		// Ref may not be a branch/tag; fall back to the default branch.
 		if ref == "" {
 			return notFoundError{url}
 		}
-		if _, err2 := c.runner.Run(ctx, Command{Name: "git", Args: []string{"clone", "--depth", "1", url, tmp}}); err2 != nil {
+		if _, err2 := c.runner.Run(ctx, Command{Name: "git", Args: []string{"clone", "--depth", "1", url, tmp}, Env: env}); err2 != nil {
 			return notFoundError{url}
 		}
 	}

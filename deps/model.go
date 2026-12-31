@@ -38,6 +38,8 @@ type Options struct {
 	Flat            bool
 	IncludeIndirect bool
 	ShowDuplicates  bool
+	// Sources looks up the source repository of every dependency, over the network.
+	Sources bool
 
 	// Resource filters for image/helm targets discovered from Kubernetes
 	// manifests (ignored by package managers and chart-directory scanning, which
@@ -103,8 +105,12 @@ type Node struct {
 	Children    []*Node `json:"children,omitempty"`
 	// Location is the declaration site, relative to the scan root. Set for
 	// direct dependencies; nil for transitive nodes.
-	Location   *Location `json:"location,omitempty"`
-	properties map[string]string
+	Location *Location `json:"location,omitempty"`
+	// Repository is the https address of the source repository, set when Options.Sources asks for it.
+	Repository string `json:"repository,omitempty"`
+	// RepositoryError is why the lookup failed. Without it, an empty Repository means none is known.
+	RepositoryError string `json:"repository_error,omitempty"`
+	properties      map[string]string
 }
 
 type FlatNode struct {
@@ -122,6 +128,10 @@ type FlatNode struct {
 	Local       bool      `json:"local,omitempty"`
 	Depth       int       `json:"depth"`
 	Location    *Location `json:"location,omitempty"`
+	// Repository is the https address of the source repository, set when Options.Sources asks for it.
+	Repository string `json:"repository,omitempty"`
+	// RepositoryError is why the lookup failed. Without it, an empty Repository means none is known.
+	RepositoryError string `json:"repository_error,omitempty"`
 }
 
 type Edge struct {

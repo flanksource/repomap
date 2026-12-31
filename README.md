@@ -96,6 +96,8 @@ lockfile content without running package-manager commands. It prints direct
 dependencies by default; use `--depth 0` for the full graph available from the
 local files.
 
+Use `--sources` to look up where each Go, npm, pnpm, image and Helm dependency comes from. It adds a `repository` to each one, over the network, and works at any depth. An image or chart is matched to the repository of the same name when that repository holds a Dockerfile, or that chart, because an image often keeps the source label of its base image. Transitive npm and pnpm packages are not looked up. A dependency with no known repository has an empty `repository`; one whose lookup failed has a `repository_error` as well.
+
 ### `deps update`
 
 Use `repomap deps update --security --check` to list updates for open GitHub Dependabot alerts. Set `GITHUB_TOKEN` or `GH_TOKEN` with Dependabot alerts read permission. The repository is inferred from `origin`; use `--repo owner/name` to override it. All severities are included, and dismissed or withdrawn alerts are excluded.

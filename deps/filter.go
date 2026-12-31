@@ -81,20 +81,22 @@ func flatten(roots []*Node, duplicates map[string]*Duplicate) ([]FlatNode, []Edg
 			}
 		} else {
 			nodeMap[node.ID] = FlatNode{
-				PackageName: node.PackageName,
-				ID:          node.ID,
-				Name:        node.Name,
-				Version:     node.Version,
-				Manager:     node.Manager,
-				Scope:       node.Scope,
-				Source:      node.Source,
-				Path:        node.Path,
-				Direct:      node.Direct,
-				Dev:         node.Dev,
-				Optional:    node.Optional,
-				Local:       node.Local,
-				Depth:       node.Depth,
-				Location:    node.Location,
+				PackageName:     node.PackageName,
+				ID:              node.ID,
+				Name:            node.Name,
+				Version:         node.Version,
+				Manager:         node.Manager,
+				Scope:           node.Scope,
+				Source:          node.Source,
+				Path:            node.Path,
+				Direct:          node.Direct,
+				Dev:             node.Dev,
+				Optional:        node.Optional,
+				Local:           node.Local,
+				Depth:           node.Depth,
+				Location:        node.Location,
+				Repository:      node.Repository,
+				RepositoryError: node.RepositoryError,
 			}
 			stats.ByManager[node.Manager]++
 			if node.Depth > stats.MaxDepth {
