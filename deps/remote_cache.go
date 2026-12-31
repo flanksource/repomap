@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons/xdg"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 
 	"golang.org/x/sync/singleflight"
 )
@@ -129,7 +130,8 @@ func (c *diskCache) ImageConfig(ctx context.Context, ref string) (ImageConfig, e
 			return e.Value, nil
 		}
 		digest, labels, err := c.labels.Labels(ctx, ref)
-		if isNotFound(err) {
+		var registryErr *transport.Error
+		if isNotFound(err) || errors.As(err, &registryErr) && registryErr.StatusCode == http.StatusNotFound {
 			writeEntry(path, cacheEntry[ImageConfig]{FetchedAt: c.now(), NotFound: true})
 			return ImageConfig{}, notFoundError{ref}
 		}

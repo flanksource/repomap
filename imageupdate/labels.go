@@ -25,31 +25,27 @@ func NewLabelResolver() *LabelResolver {
 // Labels resolves the manifest digest and OCI labels for an image reference of
 // the form registry/repo:tag[@digest].
 func (l *LabelResolver) Labels(ctx context.Context, ref string) (digest string, labels map[string]string, err error) {
-	img := NewContainerImage(ref)
-	tagName := "latest"
-	if img.ImageTag != nil && img.ImageTag.TagName != "" {
-		tagName = img.ImageTag.TagName
-	}
-	tag, err := name.NewTag(img.GetFullNameWithoutTag() + ":" + tagName)
+	// ParseReference preserves digest pins, including tag@digest references.
+	target, err := name.ParseReference(ref)
 	if err != nil {
-		return "", nil, fmt.Errorf("parse reference %s:%s: %w", img.GetFullNameWithoutTag(), tagName, err)
+		return "", nil, fmt.Errorf("parse reference %s: %w", ref, err)
 	}
 
-	auth, err := l.creds.Resolve(ctx, tag.RegistryStr())
+	auth, err := l.creds.Resolve(ctx, target.Context().RegistryStr())
 	if err != nil {
 		return "", nil, err
 	}
-	remoteImage, err := remote.Image(tag, remote.WithContext(ctx), remote.WithAuth(auth))
+	remoteImage, err := remote.Image(target, remote.WithContext(ctx), remote.WithAuth(auth))
 	if err != nil {
-		return "", nil, fmt.Errorf("manifest for %s: %w", tag, err)
+		return "", nil, fmt.Errorf("manifest for %s: %w", target, err)
 	}
 	manifestDigest, err := remoteImage.Digest()
 	if err != nil {
-		return "", nil, fmt.Errorf("digest for %s: %w", tag, err)
+		return "", nil, fmt.Errorf("digest for %s: %w", target, err)
 	}
 	config, err := remoteImage.ConfigFile()
 	if err != nil {
-		return "", nil, fmt.Errorf("config for %s: %w", tag, err)
+		return "", nil, fmt.Errorf("config for %s: %w", target, err)
 	}
 	return manifestDigest.String(), config.Config.Labels, nil
 }
