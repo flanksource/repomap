@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -177,26 +178,42 @@ func (c *diskCache) cloneInto(ctx context.Context, url, ref, dir string) error {
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	args := []string{"clone", "--depth", "1", "--single-branch", url, tmp}
-	if ref != "" {
-		args = []string{"clone", "--depth", "1", "--single-branch", "--branch", ref, url, tmp}
+	clone := func(args ...string) error {
+		// A repository that does not exist makes git ask for a login, and nobody may be there
+		// to answer. The C locale keeps its messages as cloneFailure knows them.
+		result, err := c.runner.Run(ctx, Command{Name: "git", Env: []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"},
+			Args: append(append([]string{"clone", "--depth", "1"}, args...), url, tmp)})
+		return cloneFailure(url, result.Stderr, err)
 	}
-	// A repository that does not exist makes git ask for a login, and nobody may be there to answer.
-	env := []string{"GIT_TERMINAL_PROMPT=0"}
-	if _, err := c.runner.Run(ctx, Command{Name: "git", Args: args, Env: env}); err != nil {
+	if ref == "" {
+		err = clone("--single-branch")
+	} else if err = clone("--single-branch", "--branch", ref); err != nil {
 		// Ref may not be a branch/tag; fall back to the default branch.
-		if ref == "" {
-			return notFoundError{url}
-		}
-		if _, err2 := c.runner.Run(ctx, Command{Name: "git", Args: []string{"clone", "--depth", "1", url, tmp}, Env: env}); err2 != nil {
-			return notFoundError{url}
-		}
+		err = clone()
+	}
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}
 	_ = os.RemoveAll(dir)
 	return os.Rename(tmp, dir)
+}
+
+// absent are git's answers for a repository that is not there. A host asks for a login
+// when it will not say whether one is.
+var absent = regexp.MustCompile(`(?i)repository .*not found|does not appear to be a git repository|does not exist|could not read username`)
+
+// cloneFailure tells a repository that is not there from one that could not be reached.
+func cloneFailure(url, stderr string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if absent.MatchString(stderr) {
+		return notFoundError{url}
+	}
+	return fmt.Errorf("clone %s: %w: %s", url, err, strings.TrimSpace(stderr))
 }
 
 func (c *diskCache) httpGet(ctx context.Context, url string) ([]byte, error) {

@@ -103,7 +103,7 @@ func Scan(ctx context.Context, path string, opts Options) (*Export, error) {
 		return nil, packageErr
 	}
 	if len(roots) == 0 {
-		return nil, fmt.Errorf("no dependency graphs resolved")
+		return nil, noGraphs(absPath, warnings)
 	}
 	projectsScanned := len(projects) + imageRootCount(roots) + chartRootCount(roots)
 
@@ -180,6 +180,18 @@ func scanBaseDir(absPath string) string {
 		return filepath.Dir(absPath)
 	}
 	return absPath
+}
+
+// noGraphs tells a directory with no dependencies from one whose manifests could not be
+// read, which is only a warning when something else resolved. A manifest that is not
+// YAML is neither: it may have no image to miss.
+func noGraphs(path string, warnings []Warning) error {
+	for _, warning := range warnings {
+		if warning.Manager != ManagerImage {
+			return fmt.Errorf("no dependency graphs resolved: %s: %s", warning.Project, warning.Message)
+		}
+	}
+	return fmt.Errorf("%w found under %s", ErrNoDependencies, path)
 }
 
 type projectResolution struct {

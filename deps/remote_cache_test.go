@@ -2,6 +2,7 @@ package deps
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +116,30 @@ func TestCacheSingleflightCollapsesConcurrentFetches(t *testing.T) {
 	wg.Wait()
 	if calls != 1 {
 		t.Fatalf("singleflight should collapse concurrent fetches to 1, got %d", calls)
+	}
+}
+
+type failingGit struct{ stderr string }
+
+func (f failingGit) Run(context.Context, Command) (CommandResult, error) {
+	return CommandResult{Stderr: f.stderr}, errors.New("exit status 128")
+}
+
+func TestAnUnreachableRepositoryIsNotAMissingOne(t *testing.T) {
+	now, _ := testClock(time.Unix(1000, 0))
+	for stderr, missing := range map[string]bool{
+		"remote: Repository not found.\nfatal: repository 'https://github.com/acme/x/' not found":  true,
+		"fatal: could not read Username for 'https://github.com': terminal prompts disabled":       true,
+		"fatal: unable to access 'https://github.com/acme/x/': Could not resolve host: github.com": false,
+		"fatal: Authentication failed for 'https://github.com/acme/x/'":                            false,
+	} {
+		for _, ref := range []string{"", "v1"} {
+			c := newTestCache(t, now)
+			c.runner = failingGit{stderr}
+			if _, err := c.GitRepo(context.Background(), "https://github.com/acme/x", ref); err == nil || isNotFound(err) != missing {
+				t.Errorf("%q at %q: error = %v, want missing = %v", stderr, ref, err, missing)
+			}
+		}
 	}
 }
 
