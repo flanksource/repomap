@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -38,11 +39,14 @@ type sourceResolver struct {
 // resolveSources sets Repository on every dependency below roots, or RepositoryError
 // when a lookup failed. Projects in the scanned directory are not dependencies.
 func resolveSources(ctx context.Context, roots []*Node, remote *remoteDeps) []Warning {
-	pending := map[string][]*Node{}
+	pending, wanted := map[string][]*Node{}, map[string]bool{}
 	var visit func(node *Node, declared bool)
 	visit = func(node *Node, declared bool) {
-		if key := sourceKey(node, declared); key != "" {
+		if key := sourceKey(node); key != "" {
 			pending[key] = append(pending[key], node)
+			// Only npm packages a scanned project names itself are looked up: a lockfile lists
+			// thousands, and the registry refuses that many requests.
+			wanted[key] = wanted[key] || declared || node.Manager != ManagerNPM && node.Manager != ManagerPNPM
 		}
 		for _, child := range node.Children {
 			visit(child, node.Depth == 0 || isNodeProject(node))
@@ -51,6 +55,8 @@ func resolveSources(ctx context.Context, roots []*Node, remote *remoteDeps) []Wa
 	for _, root := range roots {
 		visit(root, false)
 	}
+
+	maps.DeleteFunc(pending, func(key string, _ []*Node) bool { return !wanted[key] })
 
 	resolver := sourceResolver{cache: remote.images.cache, helm: remote.charts.helm}
 	var group errgroup.Group
@@ -74,10 +80,8 @@ func resolveSources(ctx context.Context, roots []*Node, remote *remoteDeps) []Wa
 // isNodeProject reports whether a node is a member of the scanned npm or pnpm workspace.
 func isNodeProject(node *Node) bool { return node.Source == "workspace" || node.Source == "importer" }
 
-// sourceKey names the lookup a node needs, if any. declared is whether a scanned project
-// names it itself. Only those npm packages are looked up: a lockfile lists thousands, and
-// the registry refuses that many requests.
-func sourceKey(node *Node, declared bool) string {
+// sourceKey names the lookup a node needs, if any.
+func sourceKey(node *Node) string {
 	if node.Depth == 0 {
 		return ""
 	}
@@ -85,12 +89,16 @@ func sourceKey(node *Node, declared bool) string {
 	case ManagerGo:
 		return "go:" + node.Name + "@" + node.Source
 	case ManagerNPM, ManagerPNPM:
-		if node.Local || !declared || isNodeProject(node) {
+		if node.Local || isNodeProject(node) {
 			return ""
 		}
 		return "npm:" + npmName(node) + "@" + node.Source
-	case ManagerImage, ManagerHelm:
+	case ManagerImage:
 		return remoteKey(node)
+	case ManagerHelm:
+		if key := remoteKey(node); key != "" {
+			return key + " in " + node.Source
+		}
 	}
 	return ""
 }
@@ -158,6 +166,10 @@ func otherHost(raw string) string {
 func npmName(node *Node) string { return cmp.Or(node.PackageName, node.Name) }
 
 func (r sourceResolver) npmSource(ctx context.Context, node *Node) (string, error) {
+	// A package installed from a URL is keyed by that URL.
+	if strings.Contains(npmName(node), "://") {
+		return found(repositoryURL(npmName(node)))
+	}
 	// A lockfile that names another registry may mean another package of the same name.
 	if strings.HasPrefix(node.Source, "http") && !strings.HasPrefix(node.Source, npmRegistry+"/") {
 		return found(repositoryURL(node.Source))
@@ -226,7 +238,8 @@ func namedAfterImage(ref string) string {
 
 func (r sourceResolver) chartSource(ctx context.Context, node *Node) (string, error) {
 	pages := strings.TrimSuffix(node.Source, "/")
-	if strings.HasPrefix(pages, "oci://") {
+	// Neither an OCI registry nor a source named in another manifest has an index.
+	if !strings.HasPrefix(pages, "http://") && !strings.HasPrefix(pages, "https://") {
 		return "", errNoSource
 	}
 	entry, err := r.helm.chartEntry(ctx, pages, node.Name, node.Version)

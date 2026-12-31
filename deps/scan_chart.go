@@ -6,6 +6,8 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -125,8 +127,8 @@ func chartSubchartNodes(chart chartFile, chartRel, chartPath string, chartData [
 	return nodes
 }
 
-// chartImageNodes collects container images referenced in a chart's values.yaml
-// and templates/, deduplicated by image ref.
+// chartImageNodes collects container images written in a chart's values.yaml and
+// templates/, deduplicated by image ref, and the ones its templates put together.
 func chartImageNodes(chartDir, scanRoot string) ([]*Node, []Warning) {
 	seen := map[string]*Node{}
 	var order []string
@@ -155,7 +157,29 @@ func chartImageNodes(chartDir, scanRoot string) ([]*Node, []Warning) {
 			collectValuesImages(values, func(ref string) { add(ref, source, valuesPath, data) })
 		}
 	}
-	collectTemplateImages(chartDir, scanRoot, add)
+	if collectTemplateImages(chartDir, scanRoot, add) {
+		rendered, err := renderedImages(chartDir)
+		if err != nil {
+			project := chartRelPath(scanRoot, chartDir)
+			warnings = append(warnings, Warning{Manager: ManagerHelm, Project: project,
+				Message: fmt.Sprintf("chart %s: the images its templates put together are unknown: %s", project, err)})
+		}
+		for _, image := range rendered {
+			covered := false
+			for _, id := range slices.Clone(order) {
+				written := seen[id].Source
+				covered = covered || isSameImage(image.ref, written)
+				if namesImage(image.ref, written) {
+					delete(seen, id)
+					order = slices.DeleteFunc(order, func(other string) bool { return other == id })
+				}
+			}
+			if !covered {
+				file := filepath.Join(chartDir, filepath.FromSlash(image.template))
+				add(image.ref, chartRelPath(scanRoot, file), file, nil)
+			}
+		}
+	}
 
 	nodes := make([]*Node, 0, len(order))
 	for _, id := range order {
@@ -237,9 +261,12 @@ func scalarString(v interface{}) string {
 	}
 }
 
-// collectTemplateImages scans a chart's templates/ for literal `image:` values,
-// skipping Go-templated values that cannot be resolved offline.
-func collectTemplateImages(chartDir, scanRoot string, add func(ref, source, file string, data []byte)) {
+// templatedImage matches an `image:` whose value a template puts together.
+var templatedImage = regexp.MustCompile(`(?m)^\s*(?:-\s*)?image:.*\{\{`)
+
+// collectTemplateImages scans a chart's templates/ for literal `image:` values, and
+// reports whether there are others, which only rendering resolves.
+func collectTemplateImages(chartDir, scanRoot string, add func(ref, source, file string, data []byte)) (templated bool) {
 	templatesDir := filepath.Join(chartDir, "templates")
 	_ = filepath.WalkDir(templatesDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !isTemplateFile(d.Name()) {
@@ -253,8 +280,10 @@ func collectTemplateImages(chartDir, scanRoot string, add func(ref, source, file
 		for _, ref := range imageValuesInTemplate(string(data)) {
 			add(ref, source, path, data)
 		}
+		templated = templated || templatedImage.Match(data)
 		return nil
 	})
+	return templated
 }
 
 func imageValuesInTemplate(content string) []string {

@@ -2,6 +2,7 @@ package deps
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/flanksource/repomap/imageupdate"
@@ -109,10 +110,11 @@ func (rd *remoteDeps) fetchChildren(ctx context.Context, node *Node) []Warning {
 }
 
 // isFetchableChart matches a Helm dependency that can be resolved from a remote
-// repository — excludes the local Chart.yaml root and the synthetic k8s wrapper.
+// repository — excludes the local Chart.yaml root, the synthetic k8s wrapper, and a
+// chart in a neighbouring directory, which is scanned where it is.
 func isFetchableChart(n *Node) bool {
 	return n.Manager == ManagerHelm && n.Source != "" &&
-		n.Source != "Chart.yaml" && n.Source != "kubernetes manifests"
+		n.Source != "Chart.yaml" && n.Source != "kubernetes manifests" && !strings.HasPrefix(n.Source, "file://")
 }
 
 // isFetchableImage matches a real image node — excludes the synthetic

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,6 +95,7 @@ func TestSourceOfPackages(t *testing.T) {
 		"npm shorthand":             {sourceNode(ManagerPNPM, "plain", "1.0.0", ""), "https://github.com/acme/plain"},
 		"npm alias":                 {alias, "https://github.com/acme/ui"},
 		"npm with no repository":    {sourceNode(ManagerNPM, "silent", "1.0.0", ""), ""},
+		"npm from a URL":            {sourceNode(ManagerPNPM, "https://pkg.example.com/acme/ui/", "abc", ""), ""},
 		"npm from another registry": {sourceNode(ManagerNPM, "plain", "1.0.0", "https://npm.example.com/plain/-/plain-1.0.0.tgz"), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -121,12 +123,12 @@ func TestOnlyDirectNPMPackagesAreLookedUp(t *testing.T) {
 	cache := &memCache{blobs: map[string][]byte{
 		"https://registry.npmjs.org/plain/latest": []byte(`{"repository":"acme/plain"}`),
 	}}
-	transitive := sourceNode(ManagerNPM, "plain", "2.0.0", "")
+	transitive := sourceNode(ManagerNPM, "deep", "2.0.0", "")
 	transitive.Depth = 2
 	parent := sourceNode(ManagerNPM, "plain", "1.0.0", "")
 	parent.Children = []*Node{transitive}
-	resolveOne(t, cache, parent)
-	if parent.Repository != "https://github.com/acme/plain" || transitive.Repository != "" {
+	resolveOne(t, &failingCache{*cache}, parent)
+	if parent.Repository != "https://github.com/acme/plain" || transitive.Repository != "" || transitive.RepositoryError != "" {
 		t.Fatalf("direct = %q, transitive = %q", parent.Repository, transitive.Repository)
 	}
 
@@ -137,6 +139,29 @@ func TestOnlyDirectNPMPackagesAreLookedUp(t *testing.T) {
 	resolveOne(t, cache, workspace)
 	if member.Repository != "https://github.com/acme/plain" {
 		t.Fatalf("a workspace's own dependency was not looked up: %q", member.Repository)
+	}
+}
+
+// A flat list keeps one node per version, and it can be the transitive one.
+func TestATransitivePackageSharesTheSourceOfItsDeclaredTwin(t *testing.T) {
+	cache := &memCache{blobs: map[string][]byte{
+		"https://registry.npmjs.org/plain/latest":  []byte(`{"repository":"acme/plain"}`),
+		"https://registry.npmjs.org/silent/latest": []byte(`{}`),
+	}}
+	transitive := sourceNode(ManagerNPM, "plain", "1.0.0", "")
+	transitive.Depth = 2
+	parent := sourceNode(ManagerNPM, "silent", "1.0.0", "")
+	parent.Depth, parent.Children = 1, []*Node{transitive}
+	declared := sourceNode(ManagerNPM, "plain", "1.0.0", "")
+	declared.Depth = 1
+	root := NewNode(ManagerNPM, "root", "")
+	root.Children = []*Node{parent, declared}
+	resolveSources(context.Background(), []*Node{root}, remoteDepsFromCache(cache))
+	nodes, _, _ := flatten([]*Node{root}, nil)
+	for _, node := range nodes {
+		if node.Name == "plain" && node.Repository != "https://github.com/acme/plain" {
+			t.Fatalf("the source is lost from the flat list: %#v", node)
+		}
 	}
 }
 
@@ -230,6 +255,51 @@ func TestSourceOfCharts(t *testing.T) {
 		if node.Repository != want {
 			t.Errorf("%s: repository = %q, want %q (warnings %v)", name, node.Repository, want, warnings)
 		}
+	}
+}
+
+func TestOneChartNameInTwoRepositoriesHasTwoSources(t *testing.T) {
+	index := func(home string) []byte {
+		return []byte("entries:\n  app:\n    - {version: 1.0.0, urls: [app.tgz], home: \"https://github.com/" + home + "\"}\n")
+	}
+	cache := &memCache{blobs: map[string][]byte{
+		"https://one.example.com/index.yaml": index("one/app"), "https://two.example.com/index.yaml": index("two/app"),
+	}}
+	one, two := sourceNode(ManagerHelm, "app", "1.0.0", "https://one.example.com"), sourceNode(ManagerHelm, "app", "1.0.0", "https://two.example.com")
+	one.Depth, two.Depth = 1, 1
+	root := NewNode(ManagerHelm, "root", "")
+	root.Children = []*Node{one, two}
+	resolveSources(context.Background(), []*Node{root}, remoteDepsFromCache(cache))
+	if one.Repository != "https://github.com/one/app" || two.Repository != "https://github.com/two/app" {
+		t.Fatalf("repositories = %q and %q", one.Repository, two.Repository)
+	}
+}
+
+func TestAChartThatIsNotInARepositoryIsNotFetched(t *testing.T) {
+	for source, looked := range map[string]bool{"file://../common": false, "flux-system/bitnami": true, "oci://ghcr.io/acme/charts": true} {
+		node := sourceNode(ManagerHelm, "common", "1.0.0", source)
+		warnings := resolveOne(t, &failingCache{}, node)
+		if node.Repository != "" || node.RepositoryError != "" || (len(warnings) > 0) != looked {
+			t.Errorf("%s: repository = %q, error = %q, warnings = %v", source, node.Repository, node.RepositoryError, warnings)
+		}
+	}
+}
+
+func TestNothingToScanIsNotAFailedScan(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "--quiet").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	writeFile(t, filepath.Join(dir, "deploy.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n")
+	for _, managers := range [][]Manager{{ManagerGo}, {ManagerImage, ManagerHelm}} {
+		if _, err := Scan(context.Background(), dir, Options{Managers: managers, MaxDepth: 1}); !errors.Is(err, ErrNoDependencies) {
+			t.Errorf("%v: error = %v", managers, err)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "go.mod"), "module x\n\nrequire (\n")
+	_, err := Scan(context.Background(), dir, Options{Managers: []Manager{ManagerGo}, MaxDepth: 1})
+	if err == nil || errors.Is(err, ErrNoDependencies) {
+		t.Errorf("a go.mod that cannot be read: error = %v", err)
 	}
 }
 
