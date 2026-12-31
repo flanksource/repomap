@@ -6,24 +6,19 @@ import (
 	"slices"
 	"strings"
 
-	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
 )
 
 // renderedImage is an image a chart runs with its default values, and the template that
 // names it.
-type renderedImage struct{ ref, template string }
+type renderedImage struct{ Ref, Template string }
 
-// renderedImages renders a chart without its subcharts, which are charts of their own.
-// Helm gives a template no access to the environment, to files outside the chart or to
-// the network, so rendering someone else's chart is safe.
-func renderedImages(chartDir string) ([]renderedImage, error) {
-	loaded, err := loader.LoadDir(chartDir)
+func renderChart(chartDir string) ([]renderedImage, error) {
+	loaded, err := loadChart(chartDir)
 	if err != nil {
 		return nil, fmt.Errorf("load chart: %w", err)
 	}
-	loaded.SetDependencies()
 	const skipSchema = true
 	values, err := chartutil.ToRenderValuesWithSchemaValidation(loaded, nil,
 		chartutil.ReleaseOptions{Name: "release", Namespace: "default", IsInstall: true}, chartutil.DefaultCapabilities, skipSchema)
@@ -37,21 +32,31 @@ func renderedImages(chartDir string) ([]renderedImage, error) {
 	}
 	var images []renderedImage
 	for file, content := range files {
-		_, template, _ := strings.Cut(file, "/")
+		// Keep dependency helpers available to the parent, but collect only its manifests.
+		template, ok := strings.CutPrefix(file, loaded.Name()+"/")
+		if !ok || !strings.HasPrefix(template, "templates/") {
+			continue
+		}
 		for _, ref := range imageValuesInTemplate(content) {
-			images = append(images, renderedImage{ref: strings.Trim(ref, `"'`), template: path.Clean(template)})
+			images = append(images, renderedImage{Ref: strings.Trim(ref, `"'`), Template: path.Clean(template)})
 		}
 	}
 	slices.SortFunc(images, func(a, b renderedImage) int {
-		return strings.Compare(a.ref+" "+a.template, b.ref+" "+b.template)
+		return strings.Compare(a.Ref+" "+a.Template, b.Ref+" "+b.Template)
 	})
-	return slices.CompactFunc(images, func(a, b renderedImage) bool { return a.ref == b.ref }), nil
+	return slices.CompactFunc(images, func(a, b renderedImage) bool { return a.Ref == b.Ref }), nil
 }
 
-// isSameImage reports whether a rendered reference is one written in the chart, with the
-// registry the template put before it.
+func canonicalImage(ref string) string {
+	host, rest, ok := strings.Cut(ref, "/")
+	if ok && (host == "docker.io" || host == "index.docker.io" || host == "registry-1.docker.io") {
+		ref = rest
+	}
+	return strings.TrimPrefix(ref, "library/")
+}
+
 func isSameImage(rendered, written string) bool {
-	return rendered == written || strings.HasSuffix(rendered, "/"+written)
+	return canonicalImage(rendered) == canonicalImage(written)
 }
 
 // namesImage reports whether the chart writes a rendered image's name without its version.
