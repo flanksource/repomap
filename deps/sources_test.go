@@ -285,6 +285,16 @@ func TestOneChartNameInTwoRepositoriesHasTwoSources(t *testing.T) {
 	if one.Repository != "https://github.com/one/app" || two.Repository != "https://github.com/two/app" {
 		t.Fatalf("repositories = %q and %q", one.Repository, two.Repository)
 	}
+	nodes, edges, _ := flatten([]*Node{root}, nil)
+	if len(nodes) != 3 || len(edges) != 2 {
+		t.Fatalf("expected root and two distinct chart dependencies, got %v and %v", nodes, edges)
+	}
+	for i, chart := range []*Node{one, two} {
+		node, edge := nodes[i+1], edges[i]
+		if node.Source != chart.Source || node.Repository != chart.Repository || edge.From != root.ID || edge.To != node.ID {
+			t.Fatalf("incorrect flat dependency for %s: %+v via %+v", chart.Source, node, edge)
+		}
+	}
 }
 
 func TestAChartThatIsNotInARepositoryIsNotFetched(t *testing.T) {

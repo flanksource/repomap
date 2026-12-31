@@ -8,6 +8,13 @@ import (
 	"github.com/flanksource/commons/collections"
 )
 
+func graphID(node *Node) string {
+	if isFetchableChart(node) {
+		return remoteKey(node)
+	}
+	return node.ID
+}
+
 func filterAndPrune(root *Node, filters []string, maxDepth int) *Node {
 	return filterAndPruneAt(root, filters, maxDepth, nil)
 }
@@ -23,7 +30,7 @@ func filterAndPruneAt(node *Node, filters []string, maxDepth int, path map[strin
 		path = map[string]bool{}
 	}
 	cp := node.cloneShallow()
-	key := node.ID
+	key := graphID(node)
 	if path[key] {
 		cp.Circular = true
 		return cp
@@ -74,18 +81,19 @@ func flatten(roots []*Node, duplicates map[string]*Duplicate) ([]FlatNode, []Edg
 		if node == nil {
 			return
 		}
-		if existing, exists := nodeMap[node.ID]; exists {
+		id := graphID(node)
+		if existing, exists := nodeMap[id]; exists {
 			if existing.Location == nil && node.Location != nil {
 				existing.Location = node.Location
 				existing.Direct = existing.Direct || node.Direct
 			}
 			existing.Repository = cmp.Or(existing.Repository, node.Repository)
 			existing.RepositoryError = cmp.Or(existing.RepositoryError, node.RepositoryError)
-			nodeMap[node.ID] = existing
+			nodeMap[id] = existing
 		} else {
-			nodeMap[node.ID] = FlatNode{
+			nodeMap[id] = FlatNode{
 				PackageName:     node.PackageName,
-				ID:              node.ID,
+				ID:              id,
 				Name:            node.Name,
 				Version:         node.Version,
 				Manager:         node.Manager,
@@ -110,10 +118,11 @@ func flatten(roots []*Node, duplicates map[string]*Duplicate) ([]FlatNode, []Edg
 			}
 		}
 		for _, child := range node.Children {
-			edgeKey := node.ID + ">" + child.ID + ">" + child.Scope
+			childID := graphID(child)
+			edgeKey := id + ">" + childID + ">" + child.Scope
 			edgeMap[edgeKey] = Edge{
-				From:     node.ID,
-				To:       child.ID,
+				From:     id,
+				To:       childID,
 				Manager:  child.Manager,
 				Scope:    child.Scope,
 				Dev:      child.Dev,
