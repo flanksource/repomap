@@ -183,6 +183,8 @@ pnpm workspace members share their owning workspace lockfile. Default and named 
 
 npm workspace members resolve installed versions from the owning root lockfile and update through npm's `--workspace` option. Shared lockfile writes run serially, and local workspace dependencies stay linked. `npm-shrinkwrap.json` takes precedence over `package-lock.json` when present. npm package aliases, including aliases in pnpm catalogs, match advisories and registry lookups by the actual package name while retaining the declared alias when updated. JSON exposes that registry identity as `package_name`; filters accept either name.
 
+npm and pnpm put environment variables into a project's `.npmrc` and send them to the registry it names. Before running either, repomap checks the `.npmrc` files that apply and stops if one would send a variable you have set, such as `GITHUB_TOKEN`, anywhere except npm's registry, GitHub Packages, or a registry in your own `~/.npmrc`. It also stops at project settings that change the proxy, turn off certificate checks or load another npm configuration file. To use a private registry, add its line to your own `~/.npmrc`.
+
 ```bash
 # Preview security updates for both Node package managers
 repomap deps update --security --manager npm,pnpm --check ./web
